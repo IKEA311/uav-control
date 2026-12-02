@@ -18,6 +18,22 @@ spaces/2026_11_17_15-34-52/
 
 `env.bat` 会自动定位它们。换机器时把 `.toolchain/` 一起带走即可。
 
+### 用标准工具链构建（不依赖 `.toolchain/`）
+
+`.toolchain/` 只是本机为了不污染系统环境变量做的隔离，**不是必需**。任何装了 JDK 17 + Maven 3.9 的机器直接：
+
+```bash
+mvn -DskipTests package
+java -jar target/uav-control-0.1.0.jar
+```
+
+数据库用 H2 文件库，首次启动自动建表并灌入种子数据（104 台设备、10 名飞手、2 条示例计划、告警规则、
+三类账号），**不需要额外装 MySQL**。`data/` 目录不入库，换机器重新生成即可。
+
+> **演示密钥说明**：`application.yml` 里的 `root-key`、`hmac-key`、`jwt.secret` 都是演示默认值，
+> 写死在仓库里只为 clone 下来能直接跑。生产部署必须用环境变量覆盖这三项。
+> 这一点在「十六、已知取舍」里也有记录。
+
 ## 二、跑起来
 
 ```bat
