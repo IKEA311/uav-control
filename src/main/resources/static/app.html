@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>无人机管控平台</title>
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- 登录 -->
+<div id="login" class="login-wrap">
+  <form class="login-card" id="loginForm" autocomplete="off">
+    <div class="login-brand">
+      <div class="mark">U</div>
+      <h1>无人机管控平台</h1>
+    </div>
+    <p class="login-sub">设备 · 空域 · 飞行计划 · 遥测 · 密钥</p>
+    <div class="field">
+      <label for="u">账号</label>
+      <input id="u" value="admin" autocomplete="username">
+    </div>
+    <div class="field">
+      <label for="p">口令</label>
+      <input id="p" type="password" value="admin123" autocomplete="current-password">
+    </div>
+    <button class="btn primary block" type="submit">登 录</button>
+    <div class="login-err" id="loginErr"></div>
+    <div class="login-hint">
+      admin / admin123 · 超级管理员（全部权限）<br>
+      boss&nbsp;&nbsp;/ boss123&nbsp;&nbsp;· 管理员（台账与审批）<br>
+      user&nbsp;&nbsp;/ user123&nbsp;&nbsp;· 普通用户（日常业务）
+    </div>
+  </form>
+</div>
+
+<!-- 主框架 -->
+<div class="shell" id="shell" hidden>
+  <aside class="side">
+    <div class="brand"><div class="mark">U</div><span>UAV Control</span></div>
+    <nav class="nav" id="nav">
+      <a data-view="dashboard"><span class="ico">◉</span><span>监控大屏</span></a>
+      <a data-view="plans"><span class="ico">▤</span><span>飞行计划</span></a>
+      <a data-view="commands"><span class="ico">⇢</span><span>指令中心</span></a>
+      <a data-view="alerts"><span class="ico">⚑</span><span>告警中心</span></a>
+      <a data-view="devices"><span class="ico">▣</span><span>设备管理</span></a>
+      <a data-view="pilots"><span class="ico">☖</span><span>飞手管理</span></a>
+      <a data-view="audit" data-need="audit"><span class="ico">▦</span><span>审计中心</span></a>
+      <a data-view="stats"><span class="ico">▧</span><span>统计分析</span></a>
+    </nav>
+    <div class="side-foot">
+      <div class="row"><span>防重放</span><span id="footReplay">—</span></div>
+      <div class="row"><span>服务</span><span id="footHealth">—</span></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <h2 id="pageTitle">监控大屏</h2>
+      <span class="pill"><i class="dot" id="wsDot"></i><span id="wsTxt">未连接</span></span>
+      <span class="pill" id="msgPill">报文 <b id="msgCount">0</b></span>
+      <div class="spacer"></div>
+      <span class="user"><b id="userName">—</b> · <span id="userRole">—</span></span>
+      <button class="btn sm" id="logoutBtn">退出</button>
+    </header>
+    <section class="view" id="view"></section>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="vendor/echarts.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,79 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: uav-control
+  datasource:
+    url: jdbc:h2:file:./data/uav;MODE=MySQL;AUTO_SERVER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+  h2:
+    console:
+      enabled: true
+      path: /h2
+  jackson:
+    default-property-inclusion: non_null
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+uav:
+  crypto:
+    # 演示用根密钥；生产环境应放入 Java KeyStore 或 KMS，不要写配置文件
+    root-key: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+    # 盲索引 HMAC 密钥，与加密根密钥分离
+    hmac-key: "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q="
+    nonce-bytes: 12
+    tag-bits: 128
+  replay:
+    # memory = 单机内存（默认，无需外部依赖）；redis = 多实例共享窗口
+    backend: ${REPLAY_BACKEND:memory}
+    time-window-ms: 30000
+    seq-window: 128
+
+jwt:
+  secret: "uav-control-demo-secret-key-please-change-in-production-0123456789"
+  ttl-minutes: 120
+
+sim:
+  enabled: false
+  devices: 0
+  target: "http://localhost:8080"
+  key-version: 1
+
+management:
+  health:
+    redis:
+      # 默认 memory 后端不依赖 Redis，关掉这个探针免得健康检查一直 DOWN
+      enabled: false
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+      percentiles:
+        http.server.requests: 0.5,0.95,0.99
+
+logging:
+  level:
+    com.dongruan.uav: INFO
