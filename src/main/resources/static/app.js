@@ -13,13 +13,18 @@ const state = {
   realName: localStorage.getItem("uav_name") || "",
   view: "dashboard",
   devices: new Map(),
+  pending: new Map(),        // 200ms 批量刷新的待渲染报文，对齐报告里的聚合推送
   msg: 0,
+  msgWindow: [],             // 最近 5 秒的报文时间戳，用于算实时速率
   ws: null,
   map: null,
   markers: {},
+  trails: {},
   zoneLayer: null,
   charts: [],
-  timer: null
+  timer: null,
+  flushTimer: null,
+  clockTimer: null
 };
 
 /* ---------- 通用 ---------- */
@@ -146,6 +151,14 @@ function logout() {
 
 $("#logoutBtn").addEventListener("click", logout);
 
+/* 演示角色快捷填入：只改表单，不绕过任何鉴权 */
+$$(".role-chip").forEach(chip => chip.addEventListener("click", () => {
+  $("#u").value = chip.dataset.u || "";
+  $("#p").value = chip.dataset.p || "";
+  $("#loginErr").textContent = "";
+  $("#u").focus();
+}));
+
 
 /* ---------- 启动 ---------- */
 function boot() {
@@ -155,10 +168,42 @@ function boot() {
   $("#userRole").textContent = ROLE_NAME[state.role] || state.role;
   connectWs();
   loadFooter();
-  // 按能力收导航：员工看不到审计，其余入口都在
-  $$("#nav a[data-need]").forEach(a => { if (!can[a.dataset.need]()) a.remove(); });
+  // 按能力收导航：用 hidden 而不是 remove，退出换角色登录后还能恢复
+  $$("#nav a[data-need]").forEach(a => { a.hidden = !can[a.dataset.need](); });
+  if (!state.flushTimer) state.flushTimer = setInterval(flushTelemetry, 200);
+  if (!state.clockTimer) state.clockTimer = setInterval(tickClock, 1000);
+  tickClock();
   const hash = (location.hash || "#/dashboard").replace("#/", "");
   go(VIEWS[hash] ? hash : "dashboard");
+}
+
+/* 200ms 时间片批量刷新：100 台 1Hz 上报时，把逐条渲染压到 5 次/秒。
+   与开题报告「后端按 200 毫秒时间片聚合、前端标记节流更新」一致。 */
+function flushTelemetry() {
+  if (state.view === "dashboard" && state.map) {
+    state.pending.forEach(m => upsertMarker(m));
+  }
+  state.pending.clear();
+
+  const now = Date.now();
+  while (state.msgWindow.length && now - state.msgWindow[0] > 5000) state.msgWindow.shift();
+  const rate = Math.round(state.msgWindow.length / 5);
+
+  const total = $("#msgCount");
+  if (total) total.textContent = state.msg;
+  const r = $("#msgRate");
+  if (r) r.textContent = rate + " /s";
+  const k = $("#kMsg");
+  if (k) k.innerHTML = `${state.msg}<span class="u">条</span>`;
+}
+
+function tickClock() {
+  const el = $("#clock");
+  if (!el) return;
+  const d = new Date();
+  const p = n => String(n).padStart(2, "0");
+  el.textContent = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  el.title = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
 function connectWs() {
@@ -166,17 +211,23 @@ function connectWs() {
   try {
     state.ws = new WebSocket(proto + "://" + location.host + "/ws/telemetry");
   } catch { return; }
-  state.ws.onopen = () => { $("#wsDot").classList.add("on"); $("#wsTxt").textContent = "实时连接"; };
+  state.ws.onopen = () => {
+    $("#wsDot").classList.add("on");
+    $("#wsTxt").textContent = "实时连接";
+    const nl = $("#navLive"); if (nl) nl.classList.add("on");
+  };
   state.ws.onclose = () => {
-    $("#wsDot").classList.remove("on"); $("#wsTxt").textContent = "已断开";
+    $("#wsDot").classList.remove("on");
+    $("#wsTxt").textContent = "已断开";
+    const nl = $("#navLive"); if (nl) nl.classList.remove("on");
     setTimeout(connectWs, 3000);
   };
   state.ws.onmessage = ev => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     state.devices.set(m.deviceId, m);
+    state.pending.set(m.deviceId, m);
     state.msg++;
-    $("#msgCount").textContent = state.msg;
-    if (state.view === "dashboard") upsertMarker(m);
+    state.msgWindow.push(Date.now());
   };
 }
 
@@ -203,10 +254,12 @@ function go(name) {
   state.view = name;
   location.hash = "#/" + name;
   $("#pageTitle").textContent = TITLES[name] || name;
+  document.title = `${TITLES[name] || name} · 低空智航`;
   $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.view === name));
   if (state.timer) { clearInterval(state.timer); state.timer = null; }
   destroyCharts();
-  if (state.map) { state.map.remove(); state.map = null; state.markers = {}; }
+  if (state.map) { state.map.remove(); state.map = null; state.markers = {}; state.trails = {}; state.zoneLayer = null; }
+  state.pending.clear();
   $("#view").innerHTML = "";
   VIEWS[name]();
 }
@@ -230,19 +283,45 @@ const VIEWS = {};
 VIEWS.dashboard = async function () {
   $("#view").innerHTML = `
     <div class="kpis">
-      <div class="kpi"><div class="k">在线设备</div><div class="v" id="kDev">0<span class="u">台</span></div><div class="d">最近 5 分钟有遥测</div></div>
-      <div class="kpi"><div class="k">在飞设备</div><div class="v" id="kFly">0<span class="u">架</span></div><div class="d">设备状态为 FLYING</div></div>
-      <div class="kpi"><div class="k">未处置告警</div><div class="v" id="kAlert">0<span class="u">条</span></div><div class="d">含自动返航记录</div></div>
-      <div class="kpi"><div class="k">报文总数</div><div class="v" id="kMsg">0<span class="u">条</span></div><div class="d">本次会话累计</div></div>
+      <div class="kpi">
+        <div class="k"><svg class="k-ico"><use href="#i-drone"/></svg>在线设备</div>
+        <div class="v" id="kDev">0<span class="u">台</span></div>
+        <div class="d">最近 5 分钟有遥测</div>
+      </div>
+      <div class="kpi">
+        <div class="k"><svg class="k-ico"><use href="#i-radar"/></svg>在飞设备</div>
+        <div class="v" id="kFly">0<span class="u">架</span></div>
+        <div class="d">设备状态为 FLYING</div>
+      </div>
+      <div class="kpi">
+        <div class="k"><svg class="k-ico"><use href="#i-alert"/></svg>未处置告警</div>
+        <div class="v" id="kAlert">0<span class="u">条</span></div>
+        <div class="d">含自动返航记录</div>
+      </div>
+      <div class="kpi">
+        <div class="k"><svg class="k-ico"><use href="#i-wifi"/></svg>报文总数</div>
+        <div class="v" id="kMsg">0<span class="u">条</span></div>
+        <div class="d">本次会话累计 · 200ms 聚合刷新</div>
+      </div>
     </div>
     <div class="dash">
       <div class="card map-card">
         <div class="map-wrap">
           <div id="map"></div>
+          <div class="map-hud"><span class="live-dot"></span>LIVE AIRSPACE <b id="mapCoord">30.7505°N / 103.9325°E</b></div>
+          <div class="crypto-hud">
+            <div class="ch-head"><span class="ch-dot"></span>ENCRYPTED LINK<b>AES-256-GCM</b></div>
+            <div class="ch-grid">
+              <div><span>遥测解密 P95</span><b id="mDecrypt">待采样</b><i><em id="mDecryptBar"></em></i></div>
+              <div><span>指令加密 P95</span><b id="mCmd">待采样</b><i><em id="mCmdBar"></em></i></div>
+              <div><span>端到端 P95</span><b id="mE2e">待采样</b><i><em id="mE2eBar"></em></i></div>
+            </div>
+            <div class="ch-foot"><b id="mCount">0</b> 条报文已解密 · HKDF 派生 · 一机一密</div>
+          </div>
           <div class="map-legend">
-            <span><i style="background:#e5484d"></i>禁飞区</span>
-            <span><i style="background:#e6a23c"></i>限飞区</span>
-            <span><i style="background:#2ecc71"></i>适飞区</span>
+            <span><i style="background:#ff6b76"></i>禁飞区</span>
+            <span><i style="background:#f5b64c"></i>限飞区</span>
+            <span><i style="background:#34d399"></i>适飞区</span>
           </div>
         </div>
       </div>
@@ -262,10 +341,42 @@ VIEWS.dashboard = async function () {
 
   refreshDevices();
   refreshDashAlerts();
+  loadCryptoStats();
   state.timer = setInterval(() => {
-    if (state.view === "dashboard") { refreshDevices(); refreshDashAlerts(); }
+    if (state.view === "dashboard") {
+      refreshDevices();
+      refreshDashAlerts();
+      loadCryptoStats();
+    }
   }, 8000);
 };
+
+/* 链路密码学指标：直接读 /api/metrics/summary，把解密、指令加密与端到端
+   P95 叠在地图上，阈值分别对应报告里的 20ms / 20ms / 1s 验收线。 */
+function metricP95(o) {
+  if (!o || !o.count) return null;
+  const v = o.p95 ?? o.p50 ?? o.meanMs;
+  return Number.isFinite(Number(v)) ? Number(v) : null;
+}
+
+function setMetric(sel, barSel, v, budgetMs) {
+  const el = $(sel);
+  if (!el) return;
+  el.textContent = v == null ? "待采样" : (v < 10 ? v.toFixed(2) + " ms" : v.toFixed(1) + " ms");
+  const bar = $(barSel);
+  if (bar) bar.style.width = v == null ? "0%" : Math.min(100, v / budgetMs * 100).toFixed(1) + "%";
+}
+
+async function loadCryptoStats() {
+  const res = await api("/api/metrics/summary");
+  if (res.code !== 0 || state.view !== "dashboard") return;
+  const d = res.data || {};
+  setMetric("#mDecrypt", "#mDecryptBar", metricP95(d.decrypt), 20);
+  setMetric("#mCmd", "#mCmdBar", metricP95(d.commandEncrypt), 20);
+  setMetric("#mE2e", "#mE2eBar", metricP95(d.e2e), 1000);
+  const c = $("#mCount");
+  if (c) c.textContent = (d.decrypt && d.decrypt.count) || 0;
+}
 
 /* ---------- 坐标纠偏：WGS-84 → GCJ-02 ----------
    后端存的经纬度是 WGS-84，高德瓦片是 GCJ-02，不转会让点位偏 300~600 米。 */
@@ -313,23 +424,32 @@ function initMap() {
     attribution: "&copy; 高德地图"
   }).addTo(state.map);
   state.zoneLayer = L.layerGroup().addTo(state.map);
+  state.map.on("move", updateMapCoord);
   // 容器尺寸在 initMap 之后才算稳，补一次重算，否则只铺几块瓦片
   setTimeout(() => { if (state.map) state.map.invalidateSize(); }, 250);
   setTimeout(() => { if (state.map) state.map.invalidateSize(); }, 800);
   loadZones();
+  updateMapCoord();
   // 已有设备立即落点
   state.devices.forEach(d => upsertMarker(d));
+}
+
+function updateMapCoord() {
+  if (!state.map) return;
+  const c = state.map.getCenter();
+  const el = $("#mapCoord");
+  if (el) el.textContent = `${c.lat.toFixed(4)}°N / ${c.lng.toFixed(4)}°E`;
 }
 
 async function loadZones() {
   const res = await api("/api/airspaces");
   if (res.code !== 0 || !state.map) return;
-  const COLOR = { FORBIDDEN: "#e5484d", RESTRICTED: "#e6a23c", ALLOWED: "#2ecc71" };
+  const COLOR = { FORBIDDEN: "#ff6b76", RESTRICTED: "#f5b64c", ALLOWED: "#34d399" };
   (res.data || []).forEach(z => {
     try {
       const g = typeof z.geojson === "string" ? JSON.parse(z.geojson) : z.geojson;
       const rings = g.type === "Polygon" ? [g.coordinates] : g.coordinates;
-      const c = COLOR[z.zoneType] || "#8b95a5";
+      const c = COLOR[z.zoneType] || "#8fa3bf";
       rings.forEach(ring => {
         const latlngs = (ring[0] || []).map(p => wgs2gcj(p[1], p[0]));
         L.polygon(latlngs, {
@@ -340,24 +460,80 @@ async function loadZones() {
   });
 }
 
+/* 四旋翼俯视图标记：机头随 hdg 旋转，低电量变红，飞行中带脉冲光环 */
+function droneGlyph(hdg) {
+  return `<svg viewBox="0 0 32 32" class="glyph" style="transform:rotate(${Number(hdg) || 0}deg)" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="12.4" y="12.4" width="7.2" height="7.2" rx="2.2"/>
+      <path d="M12.4 12.4 8 8M19.6 12.4 24 8M12.4 19.6 8 24M19.6 19.6 24 24"/>
+      <circle cx="6.1" cy="6.1" r="2.7"/><circle cx="25.9" cy="6.1" r="2.7"/>
+      <circle cx="6.1" cy="25.9" r="2.7"/><circle cx="25.9" cy="25.9" r="2.7"/>
+      <circle cx="16" cy="16" r="1.3"/>
+    </g></svg>`;
+}
+
+function droneIcon(m) {
+  const flying = (Number(m.alt) || 0) > 0.5;
+  const low = (m.batt ?? 100) < 20;
+  return L.divIcon({
+    className: "uav-icon-wrap",
+    iconSize: [34, 34],
+    iconAnchor: [17, 17],
+    html: `<div class="uav-marker ${flying ? "flying" : "idle"} ${low ? "low-batt" : ""}">
+      <span class="halo"></span>${droneGlyph(m.hdg)}</div>`
+  });
+}
+
 function upsertMarker(m) {
   if (!state.map || m.lat == null) return;
-  const flying = (m.alt || 0) > 0.5;
-  const color = flying ? "#3b7bf6" : "#5f6a7a";
-  const pt = wgs2gcj(m.lat, m.lng);
+  const flying = (Number(m.alt) || 0) > 0.5;
+  const low = (m.batt ?? 100) < 20;
+  const pt = wgs2gcj(Number(m.lat), Number(m.lng));
   let mk = state.markers[m.deviceId];
   if (!mk) {
-    mk = L.circleMarker(pt, {
-      radius: 5, color, weight: 2, fillColor: color, fillOpacity: .85
-    }).addTo(state.map);
+    mk = L.marker(pt, { icon: droneIcon(m), keyboard: false, riseOnHover: true }).addTo(state.map);
+    mk.bindTooltip("", { direction: "top", offset: [0, -14] });
     state.markers[m.deviceId] = mk;
   } else {
     mk.setLatLng(pt);
-    mk.setStyle({ color, fillColor: color });
+    // 直接改 DOM，避免每帧重建 divIcon；100 台 × 5Hz 也不会积压
+    const el = mk.getElement();
+    if (el) {
+      const box = el.querySelector(".uav-marker");
+      const g = el.querySelector(".glyph");
+      if (box) {
+        box.classList.toggle("flying", flying);
+        box.classList.toggle("idle", !flying);
+        box.classList.toggle("low-batt", low);
+      }
+      if (g) g.style.transform = `rotate(${Number(m.hdg) || 0}deg)`;
+    }
   }
-  mk.bindTooltip(
-    `<b>${esc(m.deviceId)}</b><br>高度 ${(m.alt ?? 0).toFixed(0)} m · 电量 ${(m.batt ?? 0).toFixed(0)}%`,
-    { direction: "top", offset: [0, -6] });
+  mk.setTooltipContent(
+    `<div class="tip"><b>${esc(m.deviceId)}</b>
+      <span>高度 <em>${(Number(m.alt) || 0).toFixed(0)} m</em> · 电量 <em>${(Number(m.batt) || 0).toFixed(0)}%</em></span>
+      <span>速度 ${(Number(m.spd) || 0).toFixed(1)} m/s · 航向 ${(Number(m.hdg) || 0).toFixed(0)}°</span></div>`,
+    { direction: "top", offset: [0, -14] });
+  updateTrail(m, pt, flying);
+}
+
+/* 短轨迹尾迹：每台机保留最近 12 个点，只用于态势感知，不作为审计依据 */
+function updateTrail(m, pt, flying) {
+  if (!state.map || !flying) return;
+  let t = state.trails[m.deviceId];
+  if (!t) {
+    const line = L.polyline([], {
+      color: "#22d3ee", weight: 1.2, opacity: .32, dashArray: "3 4", interactive: false
+    }).addTo(state.map);
+    t = { line, pts: [] };
+    state.trails[m.deviceId] = t;
+  }
+  const last = t.pts[t.pts.length - 1];
+  if (!last || last[0] !== pt[0] || last[1] !== pt[1]) {
+    t.pts.push(pt);
+    if (t.pts.length > 12) t.pts.shift();
+    t.line.setLatLngs(t.pts);
+  }
 }
 
 async function refreshDevices() {
@@ -908,7 +1084,7 @@ async function verifyChain() {
    ===================================================================== */
 VIEWS.stats = async function () {
   if (typeof echarts === "undefined") {
-    $("#view").innerHTML = `<div class="card"><div class="empty">图表库加载失败（CDN 不可达），请检查网络后刷新</div></div>`;
+    $("#view").innerHTML = `<div class="card"><div class="empty">图表库加载失败（vendor/echarts.min.js 未就绪），请刷新页面</div></div>`;
     return;
   }
   $("#view").innerHTML = `
@@ -935,11 +1111,11 @@ VIEWS.stats = async function () {
   $("#sMin").innerHTML = `${d.flights.totalMinutes}<span class="u">分钟</span>`;
   $("#sAppr").innerHTML = `${d.approval.avgMinutes}<span class="u">分钟</span>`;
 
-  const dark = { textStyle: { color: "#8b95a5" }, grid: { left: 44, right: 18, top: 24, bottom: 28 } };
+  const dark = { textStyle: { color: "#8fa3bf" }, grid: { left: 44, right: 18, top: 24, bottom: 28 } };
   const axis = {
-    axisLine: { lineStyle: { color: "#232a34" } },
-    axisLabel: { color: "#8b95a5", fontSize: 11 },
-    splitLine: { lineStyle: { color: "#1b212a" } }
+    axisLine: { lineStyle: { color: "rgba(124,170,255,.16)" } },
+    axisLabel: { color: "#8fa3bf", fontSize: 11 },
+    splitLine: { lineStyle: { color: "rgba(124,170,255,.08)" } }
   };
 
   // 告警类型
@@ -954,8 +1130,8 @@ VIEWS.stats = async function () {
     yAxis: { type: "category", data: typeEntries.map(x => x[0]), ...axis },
     series: [{
       type: "bar", barWidth: 14, data: typeEntries.map(x => x[1]),
-      itemStyle: { color: "#3b7bf6", borderRadius: [0, 3, 3, 0] },
-      label: { show: true, position: "right", color: "#8b95a5", fontSize: 11 }
+      itemStyle: { color: "#4d9dff", borderRadius: [0, 3, 3, 0] },
+      label: { show: true, position: "right", color: "#8fa3bf", fontSize: 11 }
     }]
   });
 
@@ -970,7 +1146,7 @@ VIEWS.stats = async function () {
     series: [{
       type: "line", smooth: true, symbolSize: 6,
       data: daily.map(x => x.C ?? x.c ?? 0),
-      itemStyle: { color: "#3b7bf6" },
+      itemStyle: { color: "#4d9dff" },
       areaStyle: {
         color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
           { offset: 0, color: "rgba(59,123,246,.35)" },
@@ -989,7 +1165,7 @@ VIEWS.stats = async function () {
     yAxis: { type: "value", ...axis },
     series: [{
       type: "bar", barWidth: 18, data: Object.values(heat),
-      itemStyle: { color: "#3bb6c4", borderRadius: [3, 3, 0, 0] }
+      itemStyle: { color: "#22d3ee", borderRadius: [3, 3, 0, 0] }
     }]
   });
 
@@ -997,18 +1173,18 @@ VIEWS.stats = async function () {
   const dev = await api("/api/devices?page=1&size=300");
   const cnt = {};
   ((dev.data && dev.data.records) || []).forEach(x => { cnt[x.status || "-"] = (cnt[x.status || "-"] || 0) + 1; });
-  const STATUS_COLOR = { IN_STORE: "#5f6a7a", READY: "#3b7bf6", FLYING: "#2ecc71",
-                         LOCKED: "#e6a23c", DISABLED: "#e5484d" };
+  const STATUS_COLOR = { IN_STORE: "#5b6c86", READY: "#4d9dff", FLYING: "#34d399",
+                         LOCKED: "#f5b64c", DISABLED: "#ff6b76" };
   const c4 = echarts.init($("#c4"));
   c4.setOption({
     ...dark,
     tooltip: { trigger: "item" },
     series: [{
       type: "pie", radius: ["42%", "70%"], center: ["50%", "52%"],
-      itemStyle: { borderColor: "#111419", borderWidth: 2 },
-      label: { color: "#8b95a5", fontSize: 11 },
+      itemStyle: { borderColor: "#0b1322", borderWidth: 2 },
+      label: { color: "#8fa3bf", fontSize: 11 },
       data: Object.entries(cnt).map(([k, v]) => ({
-        name: k, value: v, itemStyle: { color: STATUS_COLOR[k] || "#8b95a5" }
+        name: k, value: v, itemStyle: { color: STATUS_COLOR[k] || "#8fa3bf" }
       }))
     }]
   });
@@ -1223,24 +1399,24 @@ async function loadTrack(deviceId) {
   box.innerHTML = "";
   const chart = echarts.init(box);
   state.modalChart = chart;
-  const axis = { axisLine: { lineStyle: { color: "#232a34" } }, axisLabel: { color: "#8b95a5", fontSize: 10 },
-                 splitLine: { lineStyle: { color: "#1b212a" } } };
+  const axis = { axisLine: { lineStyle: { color: "rgba(124,170,255,.16)" } }, axisLabel: { color: "#8fa3bf", fontSize: 10 },
+                 splitLine: { lineStyle: { color: "rgba(124,170,255,.08)" } } };
   chart.setOption({
     textStyle: { fontFamily: "system-ui" },
     grid: { left: 46, right: 52, top: 32, bottom: 26 },
     tooltip: { trigger: "axis" },
     legend: { data: ["真高 m", "电量 %"], right: 12, top: 2, itemWidth: 14, itemHeight: 8,
-              textStyle: { color: "#8b95a5", fontSize: 11 } },
+              textStyle: { color: "#8fa3bf", fontSize: 11 } },
     xAxis: { type: "category", data: pts.map(p => hm(p.ts)), ...axis },
     yAxis: [
-      { type: "value", name: "m", ...axis, nameTextStyle: { color: "#5f6a7a" } },
-      { type: "value", name: "%", min: 0, max: 100, ...axis, nameTextStyle: { color: "#5f6a7a" } }
+      { type: "value", name: "m", ...axis, nameTextStyle: { color: "#5b6c86" } },
+      { type: "value", name: "%", min: 0, max: 100, ...axis, nameTextStyle: { color: "#5b6c86" } }
     ],
     series: [
       { name: "真高 m", type: "line", smooth: true, symbol: "none", data: pts.map(p => p.alt),
-        lineStyle: { width: 1.6, color: "#3b7bf6" }, areaStyle: { color: "rgba(59,123,246,.12)" } },
+        lineStyle: { width: 1.6, color: "#4d9dff" }, areaStyle: { color: "rgba(77,157,255,.12)" } },
       { name: "电量 %", type: "line", smooth: true, symbol: "none", yAxisIndex: 1,
-        data: pts.map(p => p.batt), lineStyle: { width: 1.4, color: "#2ecc71" } }
+        data: pts.map(p => p.batt), lineStyle: { width: 1.4, color: "#34d399" } }
     ]
   });
   const first = pts[0], last = pts[pts.length - 1];
