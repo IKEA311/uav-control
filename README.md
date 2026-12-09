@@ -151,7 +151,7 @@ H2 控制台：http://localhost:8080/h2 （JDBC URL 见 `application.yml`）。
 
 浏览器打开 `http://localhost:8080/app.html`（`/` 会自动跳转）。
 
-八个视图，左侧导航切换。员工看不到「审计中心」，入口直接不渲染，改 hash 也会被挡回大屏。
+八个视图，左侧导航切换。员工看不到「审计中心」，入口直接隐藏，改 hash 也会被挡回大屏。
 
 | 视图 | 内容 | 谁能操作 |
 |---|---|---|
@@ -175,6 +175,7 @@ H2 控制台：http://localhost:8080/h2 （JDBC URL 见 `application.yml`）。
   后端存的是 WGS-84，所以 `app.js` 里有 `wgs2gcj()` 纠偏，否则点位会偏 300～600 米。
 - **底图压暗**用 CSS 滤镜 `invert(1) hue-rotate(180deg)`，配合暗色 UI。滤镜后瓦片淡入动画可能不跑，
   所以加了 `.leaflet-tile{opacity:1!important}`。
+- **界面主题与渲染节流**见「十八、界面主题与前端优化」。
 
 ## 六、性能指标怎么读
 
@@ -503,5 +504,46 @@ select device_id, owner_phone, owner_phone_idx from uav_device limit 3;
 | 概要设计说明书 | `docs/02-概要设计说明书.md` | 架构、包结构、数据设计、密码方案、关键流程、设计取舍 |
 | 测试报告 | `docs/03-测试报告.md` | 15 项单元测试、26 项功能测试、3 档压测、6 条安全用例、8 个缺陷记录 |
 | 部署使用手册 | `docs/04-部署使用手册.md` | 三种部署方式、配置说明、演示流程、常见问题、安全注意事项 |
+
+## 十八、界面主题与前端优化
+
+这一轮不改协议、不改接口，只做两件事：把界面做成"像个无人机管控平台"，把高频遥测的前端渲染压到报告难点五要求的水位。
+
+### 1. 主题：低空航行（aerospace）
+
+- 配色令牌集中在 `app.css` 的 `:root`：`--acc #4d9dff`（航行蓝）、`--acc-2 #22d3ee`（遥测青）、
+  告警三色 `#ff6b76 / #f5b64c / #34d399`，与地图围栏、KPI、ECharts 用同一套语义色，不再各模块各配一套。
+- 背景三层叠加：径向渐变打底 + 网格地面 + 暗角；登录页再加三束极光带、一条扫描线和一架半透明四旋翼线稿（`.sky-decor`）。
+- **所有图形都是内联 SVG / CSS，零图片、零 CDN**。导航图标走 `<symbol>` 精灵（`#i-drone`、`#i-radar`、`#i-audit` …），
+  登录页工程图是一台手绘四旋翼：轴距 640 mm、桨叶 Ø240 mm、云台相机，四个桨盘用 `transform-box: fill-box` 做正反双向旋转。
+- 与无人机模型的对应关系是一条线贯到底：登录工程图（M30T 构型）→ 地图点位（同构型 32×32 俯视字形，按 `hdg` 实时旋转）
+  → 侧栏 logo → 跳转页占位图。页面标题也改成「低空智航 · 无人机管控平台」，并随视图切换。
+
+### 2. 点位渲染：200 ms 时间片（对齐难点五）
+
+WebSocket 回调只做缓冲，落图交给一个 200 ms 的定时器：
+
+```js
+state.pending.set(m.deviceId, m);      // onmessage 只写 Map，不碰 DOM
+setInterval(flushTelemetry, 200);      // 时间片聚合刷新
+```
+
+- 已存在的点位只 `setLatLng` + 改 `style.transform`，不重建 marker、不换 `innerHTML`，避免 Leaflet 反复建 DOM。
+- 点位是 `L.divIcon` 四旋翼图标：航向旋转 + 飞行 / 待机 / 低电量三态配色 + 脉冲光环，外加最多 12 点的虚线尾迹。
+- tooltip 必须先 `bindTooltip("")` 再 `setTooltipContent()`：Leaflet 的 `setTooltipContent` 对未绑定的 tooltip 是空操作（实测踩到）。
+
+### 3. 大屏 HUD
+
+- `LIVE AIRSPACE` 显示地图中心经纬度（`map.on("move")`）。
+- `ENCRYPTED LINK` 读 `/api/metrics/summary`，把报告验收线直接画成进度条：遥测解密 P95 / 指令加密 P95 预算 20 ms、端到端预算 1 s，
+  超预算顶格，没有数据显示"待采样"。
+- 顶栏「报文 N | x /s」由 5 秒滑动窗口算速率，对应 100 台 @ 1 Hz 的目标；KPI 卡副标题写明"200ms 聚合刷新"。
+
+### 4. 顺带修掉的两个问题
+
+- 导航权限原来是 `a.remove()`，切角色重新登录后「审计中心」会永久消失；改成 `a.hidden = !can[...]()`。
+- `index.html` / `stats.html` 两个跳转页也换成同主题，登录前后不再视觉断层。
+
+响应式断点 1280 / 1180 / 1040 / 900 / 560，并尊重 `prefers-reduced-motion`（关掉桨盘、扫描线、脉冲光环动画）。
 
 文档内容取自实际代码与实测数据，未实现的功能在文档中明确标注为 ⬜，未做追认。
