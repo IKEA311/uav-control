@@ -16,6 +16,8 @@ import com.dongruan.uav.telemetry.PacketCodec;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.dongruan.uav.mqtt.MqttGateway;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -58,13 +60,15 @@ public class CommandService {
     private final FlightLogService flightLog;
     private final AuditService audit;
     private final MetricsService metrics;
+    private final ObjectProvider<MqttGateway> mqtt;
     private final ObjectMapper json = new ObjectMapper();
     private final SecureRandom random = new SecureRandom();
 
     public CommandService(FlightCommandMapper cmdMapper, CommandAuditMapper auditMapper,
                           UavDeviceMapper deviceMapper, KeyRegistryMapper keyMapper,
                           KeyService keys, JdbcTemplate jdbc, FlightLogService flightLog,
-                          AuditService audit, MetricsService metrics) {
+                          AuditService audit, MetricsService metrics,
+                          ObjectProvider<MqttGateway> mqtt) {
         this.cmdMapper = cmdMapper;
         this.auditMapper = auditMapper;
         this.deviceMapper = deviceMapper;
@@ -74,6 +78,7 @@ public class CommandService {
         this.flightLog = flightLog;
         this.audit = audit;
         this.metrics = metrics;
+        this.mqtt = mqtt;
     }
 
     public record IssueReq(String deviceId, String commandType,
@@ -154,6 +159,9 @@ public class CommandService {
 
         audit(c.getCommandNo(), c.getDeviceId(), "ISSUE", operator,
                 type.label() + " 已加密下发，seq=" + seq + "，密钥版本 v" + keyVersion);
+        // 设备侧链路开着 MQTT 时同步推一份；没开或推送失败，设备仍可走 HTTP 拉取
+        mqtt.ifAvailable(g -> g.publishCommand(c.getDeviceId(), c.getCommandNo(),
+                c.getCommandType(), keyVersion, cipher));
         log.info("command issued {} {} -> {} by {}", c.getCommandNo(), type, req.deviceId(), operator);
         return c;
     }

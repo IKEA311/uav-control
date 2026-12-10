@@ -23,6 +23,7 @@
     <jjwt.version>0.12.6</jjwt.version>
     <springdoc.version>2.6.0</springdoc.version>
     <jacoco.version>0.8.12</jacoco.version>
+    <paho.version>1.2.5</paho.version>
   </properties>
 
   <dependencies>
@@ -112,6 +113,13 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
       <scope>test</scope>
+    </dependency>
+
+    <!-- 设备侧链路：MQTT 5.0 客户端（网关订阅遥测主题、下发指令主题） -->
+    <dependency>
+      <groupId>org.eclipse.paho</groupId>
+      <artifactId>org.eclipse.paho.mqttv5.client</artifactId>
+      <version>${paho.version}</version>
     </dependency>
   </dependencies>
 

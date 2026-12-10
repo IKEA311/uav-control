@@ -18,4 +18,6 @@ public class SimProperties {
     private boolean binary = true;
     /** 多包聚合上报：每攒够这么多条报文发一次请求，1 表示逐包上报 */
     private int batchSize = 1;
+    /** 走 MQTT 5.0 over TLS 1.3 链路上报与接收指令，关闭时走 HTTP */
+    private boolean mqtt = false;
 }

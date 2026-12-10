@@ -1,11 +1,20 @@
 package com.dongruan.uav.sim;
 
 import com.dongruan.uav.crypto.AesGcm;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.dongruan.uav.crypto.KeyService;
+import com.dongruan.uav.mqtt.MqttLinkProperties;
+import com.dongruan.uav.mqtt.MqttTls;
 import com.dongruan.uav.telemetry.PacketCodec;
 import com.dongruan.uav.telemetry.TelemetryCodec;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.eclipse.paho.mqttv5.client.IMqttToken;
+import org.eclipse.paho.mqttv5.client.MqttCallback;
+import org.eclipse.paho.mqttv5.client.MqttClient;
+import org.eclipse.paho.mqttv5.client.MqttDisconnectResponse;
+import org.eclipse.paho.mqttv5.common.MqttException;
+import org.eclipse.paho.mqttv5.common.MqttMessage;
+import org.eclipse.paho.mqttv5.common.packet.MqttProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
@@ -24,6 +33,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +42,9 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * 机载通信模拟端。单进程内跑 N 个假设备，各自持独立会话密钥，1 Hz 上报加密报文。
  * 启动方式见 README（--sim.enabled=true）。
+ *
+ * <p>链路有两条：HTTP 上报（默认）与 MQTT 5.0 over TLS 1.3（--sim.mqtt=true）。
+ * 两条链路的应用层报文完全一致，MQTT 只换传输通道。
  */
 @Component
 @ConditionalOnProperty(prefix = "sim", name = "enabled", havingValue = "true")
@@ -41,20 +54,24 @@ public class SimulatorRunner implements CommandLineRunner {
 
     private final SimProperties props;
     private final KeyService keys;
+    private final MqttLinkProperties mqttProps;
     private final SecureRandom random = new SecureRandom();
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3)).build();
     private final ObjectMapper json = new ObjectMapper();
+    private final Map<String, MqttClient> clients = new ConcurrentHashMap<>();
 
-    public SimulatorRunner(SimProperties props, KeyService keys) {
+    public SimulatorRunner(SimProperties props, KeyService keys, MqttLinkProperties mqttProps) {
         this.props = props;
         this.keys = keys;
+        this.mqttProps = mqttProps;
     }
 
     @Override
     public void run(String... args) {
         int n = props.getDevices();
-        log.info("simulator start: {} devices -> {}", n, props.getTarget());
+        log.info("simulator start: {} devices -> {} ({})", n, props.getTarget(),
+                props.isMqtt() ? "MQTT 5.0 over " + mqttProps.getTlsProtocol() : "HTTP");
         if (props.isReuseNonce()) {
             log.warn("sim.reuse-nonce=true：每台设备固定使用同一个 Nonce，服务端应从第二条起返回 4017");
         }
@@ -79,6 +96,14 @@ public class SimulatorRunner implements CommandLineRunner {
             long[] tick = {0L};
             byte[][] fixedNonce = {null};
             List<byte[]> pending = new ArrayList<>();
+            if (props.isMqtt()) {
+                try {
+                    connectMqtt(deviceId, flying, alt);
+                } catch (Exception e) {
+                    log.warn("mqtt connect failed {}: {}", deviceId, e.getMessage());
+                    continue;
+                }
+            }
             pool.scheduleAtFixedRate(
                     () -> send(deviceId, seq, pos, alt, batt, flying, tick, fixedNonce, pending),
                     0, 1000, TimeUnit.MILLISECONDS);
@@ -160,7 +185,8 @@ public class SimulatorRunner implements CommandLineRunner {
                 pending.clear();
             }
 
-            if (++tick[0] % 3 == 0) {
+            // MQTT 链路下指令由订阅回调触发，只有 HTTP 链路才需要轮询
+            if (!props.isMqtt() && ++tick[0] % 3 == 0) {
                 pollCommands(deviceId, flying, alt);
             }
         } catch (Exception e) {
@@ -169,10 +195,22 @@ public class SimulatorRunner implements CommandLineRunner {
     }
 
     /**
-     * 上报：攒够一批就走聚合接口，一条一条发则走单包接口。
-     * 两条路径的密码学流程完全一样，聚合只是省掉连接与往返。
+     * 上报：MQTT 链路逐条发布到设备主题；HTTP 链路攒够一批走聚合接口，
+     * 一条一条发则走单包接口。两条路径的密码学流程完全一样。
      */
     private void flush(String deviceId, List<byte[]> packets) throws Exception {
+        if (props.isMqtt()) {
+            MqttClient c = clients.get(deviceId);
+            if (c == null || !c.isConnected()) {
+                return;
+            }
+            for (byte[] packet : packets) {
+                MqttMessage msg = new MqttMessage(packet);
+                msg.setQos(mqttProps.getQos());
+                c.publish("uav/" + deviceId + "/telemetry/v" + props.getKeyVersion(), msg);
+            }
+            return;
+        }
         if (packets.size() == 1) {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(props.getTarget() + "/api/telemetry/ingest"))
@@ -204,8 +242,53 @@ public class SimulatorRunner implements CommandLineRunner {
     }
 
     /**
+     * MQTT 链路：每台设备一条 TLS 连接，订阅自己的下行指令主题。
+     * 真实设备各自持自己的客户端证书，这里用同一套证书模拟，身份仍由应用层密钥保证。
+     */
+    private void connectMqtt(String deviceId, boolean[] flying, double[] alt) throws Exception {
+        MqttClient c = new MqttClient(mqttProps.getBrokerUrl(), "uav-sim-" + deviceId);
+        c.setCallback(new MqttCallback() {
+            @Override
+            public void messageArrived(String topic, MqttMessage message) {
+                try {
+                    JsonNode n = json.readTree(new String(message.getPayload(), StandardCharsets.UTF_8));
+                    execute(deviceId, n.path("commandNo").asText(), n.path("commandType").asText(),
+                            n.path("keyVersion").asInt(1), n.path("cipher").asText(), flying, alt);
+                } catch (Exception e) {
+                    log.debug("mqtt command parse failed {}: {}", deviceId, e.getMessage());
+                }
+            }
+
+            @Override
+            public void disconnected(MqttDisconnectResponse response) {
+                log.debug("mqtt disconnected {}: {}", deviceId, response.getReasonString());
+            }
+
+            @Override
+            public void mqttErrorOccurred(MqttException exception) {
+                log.debug("mqtt error {}: {}", deviceId, exception.getMessage());
+            }
+
+            @Override
+            public void deliveryComplete(IMqttToken token) {
+            }
+
+            @Override
+            public void connectComplete(boolean reconnect, String serverURI) {
+            }
+
+            @Override
+            public void authPacketArrived(int reasonCode, MqttProperties properties) {
+            }
+        });
+        c.connect(MqttTls.options(mqttProps));
+        c.subscribe("uav/" + deviceId + "/command", mqttProps.getQos());
+        clients.put(deviceId, c);
+    }
+
+    /**
      * 模拟机载端拉取下行指令：解密 → 执行 → 回执。
-     * 真实链路是 MQTT 订阅下行主题，这里用 HTTP 拉取，密码学流程完全一致。
+     * MQTT 链路下指令由订阅回调送达，HTTP 链路下由轮询拿到，密码学流程完全一致。
      */
     private void pollCommands(String deviceId, boolean[] flying, double[] alt) {
         try {
@@ -220,43 +303,58 @@ public class SimulatorRunner implements CommandLineRunner {
             }
             JsonNode arr = json.readTree(resp.body()).path("data");
             for (JsonNode c : arr) {
-                String commandNo = c.path("commandNo").asText();
-                String type = c.path("commandType").asText();
-                int code = 0;
-                String msg = "已执行 " + type;
-                try {
-                    int kv = c.path("keyVersion").asInt(1);
-                    PacketCodec.Parsed p = PacketCodec.decode(
-                            Base64.getDecoder().decode(c.path("cipher").asText()));
-                    byte[] plain = AesGcm.decrypt(keys.sessionKey(deviceId, kv), p.nonce(),
-                            PacketCodec.aad(deviceId, p.seq(), p.ts()), p.cipherText());
-                    String payload = new String(plain, StandardCharsets.UTF_8);
-                    switch (type) {
-                        case "TAKEOFF" -> flying[0] = true;
-                        case "LAND" -> {
-                            flying[0] = false;
-                            alt[0] = 0.0;
-                        }
-                        case "LOCK" -> flying[0] = false;
-                        default -> {
-                        }
-                    }
-                    log.debug("{} executed {} payload={}", deviceId, type, payload);
-                } catch (Exception e) {
-                    code = 5001;
-                    msg = "解密或执行失败：" + e.getMessage();
-                }
-                ack(deviceId, commandNo, code, msg);
+                execute(deviceId, c.path("commandNo").asText(), c.path("commandType").asText(),
+                        c.path("keyVersion").asInt(1), c.path("cipher").asText(), flying, alt);
             }
         } catch (Exception e) {
             log.debug("poll commands failed {}: {}", deviceId, e.getMessage());
         }
     }
 
+    /** 解密指令密文并执行，随后回执。 */
+    private void execute(String deviceId, String commandNo, String type, int kv,
+                         String cipherB64, boolean[] flying, double[] alt) {
+        int code = 0;
+        String msg = "已执行 " + type;
+        try {
+            PacketCodec.Parsed p = PacketCodec.decode(Base64.getDecoder().decode(cipherB64));
+            byte[] plain = AesGcm.decrypt(keys.sessionKey(deviceId, kv), p.nonce(),
+                    PacketCodec.aad(deviceId, p.seq(), p.ts()), p.cipherText());
+            String payload = new String(plain, StandardCharsets.UTF_8);
+            switch (type) {
+                case "TAKEOFF" -> flying[0] = true;
+                case "LAND" -> {
+                    flying[0] = false;
+                    alt[0] = 0.0;
+                }
+                case "LOCK" -> flying[0] = false;
+                default -> {
+                }
+            }
+            log.debug("{} executed {} payload={}", deviceId, type, payload);
+        } catch (Exception e) {
+            code = 5001;
+            msg = "解密或执行失败：" + e.getMessage();
+        }
+        ack(deviceId, commandNo, code, msg);
+    }
+
     private void ack(String deviceId, String commandNo, int code, String msg) {
         try {
-            String body = String.format("{\"code\":%d,\"msg\":\"%s\"}", code,
-                    msg.replace("\"", "'").replace("\n", " "));
+            String safe = msg.replace("\"", "'").replace("\n", " ");
+            if (props.isMqtt()) {
+                MqttClient c = clients.get(deviceId);
+                if (c == null || !c.isConnected()) {
+                    return;
+                }
+                String body = String.format("{\"commandNo\":\"%s\",\"code\":%d,\"msg\":\"%s\"}",
+                        commandNo, code, safe);
+                MqttMessage m = new MqttMessage(body.getBytes(StandardCharsets.UTF_8));
+                m.setQos(mqttProps.getQos());
+                c.publish("uav/" + deviceId + "/ack", m);
+                return;
+            }
+            String body = String.format("{\"code\":%d,\"msg\":\"%s\"}", code, safe);
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(props.getTarget() + "/api/commands/" + commandNo + "/ack"))
                     .header("Content-Type", "application/json")

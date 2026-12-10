@@ -1,0 +1,56 @@
+# 设备侧链路：MQTT 5.0 over TLS 1.3（报告第 2、5 章）。
+# 用法：
+#   bash scripts/gen-mqtt-certs.sh                       # 先生成证书
+#   docker compose -f docker-compose.yml -f docker-compose.mqtt.yml up -d --build
+#
+# 不带本文件时设备走 HTTP 上报通道，应用层报文与密码学流程完全一致。
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: uav-mosquitto
+    ports:
+      - "8883:8883"
+    volumes:
+      - ./deploy/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./data/mqtt-certs:/mosquitto/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -p 8883 --cafile /mosquitto/certs/ca.crt --cert /mosquitto/certs/client.crt --key /mosquitto/certs/client.key -t 'uav/health' -C 1 -W 3 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  server:
+    environment:
+      MQTT_ENABLED: "true"
+      MQTT_BROKER_URL: "ssl://mosquitto:8883"
+      MQTT_TRUST_STORE: "/app/data/mqtt-certs/truststore.p12"
+      MQTT_TRUST_STORE_PASSWORD: "uav-mqtt"
+      MQTT_KEY_STORE: "/app/data/mqtt-certs/client.p12"
+      MQTT_KEY_STORE_PASSWORD: "uav-mqtt"
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+
+  sim:
+    environment:
+      MQTT_ENABLED: "true"
+      MQTT_BROKER_URL: "ssl://mosquitto:8883"
+      MQTT_TRUST_STORE: "/app/data/mqtt-certs/truststore.p12"
+      MQTT_TRUST_STORE_PASSWORD: "uav-mqtt"
+      MQTT_KEY_STORE: "/app/data/mqtt-certs/client.p12"
+      MQTT_KEY_STORE_PASSWORD: "uav-mqtt"
+    command:
+      - --spring.main.web-application-type=none
+      - --sim.enabled=true
+      - --sim.devices=24
+      - --sim.mqtt=true
+      - --sim.target=http://server:8080
+      - --sim.key-version=1
+    volumes:
+      - ./data/mqtt-certs:/app/data/mqtt-certs:ro
+    depends_on:
+      mosquitto:
+        condition: service_healthy

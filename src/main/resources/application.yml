@@ -50,6 +50,21 @@ uav:
     seq-window: 128
     # 每台设备保留的已用 Nonce 个数，超出按先进先出淘汰
     nonce-window: 1024
+  mqtt:
+    # 设备侧链路：MQTT 5.0 over TLS 1.3。默认关闭，系统仍走 HTTP 上报通道
+    enabled: ${MQTT_ENABLED:false}
+    broker-url: ${MQTT_BROKER_URL:ssl://127.0.0.1:8883}
+    client-id: uav-gateway
+    username: ${MQTT_USERNAME:}
+    password: ${MQTT_PASSWORD:}
+    # 证书由 scripts/gen-mqtt-certs.sh 生成
+    trust-store: ${MQTT_TRUST_STORE:}
+    trust-store-password: ${MQTT_TRUST_STORE_PASSWORD:uav-mqtt}
+    key-store: ${MQTT_KEY_STORE:}
+    key-store-password: ${MQTT_KEY_STORE_PASSWORD:uav-mqtt}
+    tls-protocol: TLSv1.3
+    qos: 1
+    keep-alive-seconds: 30
 
 jwt:
   secret: "uav-control-demo-secret-key-please-change-in-production-0123456789"
