@@ -515,6 +515,16 @@ HOST=127.0.0.1 PORT=18081 DURATION=300 bash perf/run.sh # 换端口、拉长时�
 > 设备侧线程组的时间戳在限速等待之前打点，测出来的端到端时延会虚高约 1 秒；
 > 端到端时延一律以内置模拟器上报的指标为准（见「六、性能指标怎么读」）。
 
+## 十五之三、浏览器兼容性与长稳观测（`scripts/`）
+
+| 脚本 | 用途 | 用法 |
+|---|---|---|
+| `scripts/browser-compat.py` | Chromium / Firefox / WebKit 三引擎逐视图跑控制台，记录控制台报错、失败请求、渲染与路由守卫 | `BASE=http://127.0.0.1:8080 python3 scripts/browser-compat.py` |
+| `scripts/soak.py` | 定时采样堆、GC、CPU、请求量与端到端时延，输出 CSV，用于长稳观测 | `BASE=http://127.0.0.1:8080 MINUTES=60 INTERVAL=60 python3 scripts/soak.py` |
+
+两个脚本都依赖 `playwright`（`pip install playwright && playwright install`）与一个已启动的服务；
+`soak.py` 只读 Actuator 与 `/api/metrics/summary`，不改状态。产物落在 `target/` 下，不入库。
+
 ## 十六、已知取舍
 
 - 根密钥、HMAC 密钥、字段密钥与每台设备的主密钥都落在 Java KeyStore（`data/uav-keystore.jceks`）里；
