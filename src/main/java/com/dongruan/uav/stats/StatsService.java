@@ -87,12 +87,21 @@ public class StatsService {
 
     /**
      * 审批时效：计划创建到最终放行的平均耗时。
+     * 时间差在 Java 侧算，H2 的 datediff('SECOND', ...) 与 MySQL 的 timestampdiff 方言不同。
      */
     private long avgApprovalMinutes() {
-        Long sec = jdbc.queryForObject(
-                "select coalesce(avg(datediff('SECOND', created_at, updated_at)), 0) "
-                        + "from flight_plan where status = 'RELEASED'", Long.class);
-        return sec == null ? 0 : sec / 60;
+        long[] sum = {0};
+        int[] n = {0};
+        jdbc.query("select created_at, updated_at from flight_plan where status = 'RELEASED'", rs -> {
+            java.sql.Timestamp c = rs.getTimestamp("created_at");
+            java.sql.Timestamp u = rs.getTimestamp("updated_at");
+            if (c == null || u == null) {
+                return;
+            }
+            sum[0] += (u.getTime() - c.getTime()) / 1000;
+            n[0]++;
+        });
+        return n[0] == 0 ? 0 : sum[0] / n[0] / 60;
     }
 
     private record Sample(double meters, Map<String, Integer> zoneHeat, int points) {

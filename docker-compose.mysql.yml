@@ -1,0 +1,74 @@
+# MySQL 8 + Redis 7 运行档（报告里的开发环境口径）。
+# 用法：docker compose -f docker-compose.yml -f docker-compose.mysql.yml up -d --build
+#
+# 不带本文件时仍然是 H2 文件库 + 内存重放窗口的零依赖演示档，
+# 两种档位的接口、密钥与数据模型完全一致，只是存储与共享窗口的实现不同。
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: uav-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: "uav-root-pass"
+      MYSQL_DATABASE: "uav"
+      MYSQL_USER: "uav"
+      MYSQL_PASSWORD: "uav-pass"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uuav", "-puav-pass"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: uav-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  server:
+    environment:
+      SPRING_PROFILES_ACTIVE: "mysql"
+      MYSQL_HOST: "mysql"
+      MYSQL_PORT: "3306"
+      MYSQL_DB: "uav"
+      MYSQL_USER: "uav"
+      MYSQL_PASSWORD: "uav-pass"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      REPLAY_BACKEND: "redis"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  sim:
+    environment:
+      SPRING_PROFILES_ACTIVE: "mysql"
+      MYSQL_HOST: "mysql"
+      MYSQL_PORT: "3306"
+      MYSQL_DB: "uav"
+      MYSQL_USER: "uav"
+      MYSQL_PASSWORD: "uav-pass"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      REPLAY_BACKEND: "redis"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
