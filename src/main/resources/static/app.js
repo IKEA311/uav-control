@@ -54,15 +54,19 @@ async function api(path, opts = {}) {
   return data;
 }
 
-const ROLE_NAME = { ADMIN: "超级管理员", MANAGER: "管理员", USER: "普通用户" };
+const ROLE_NAME = {
+  ADMIN: "系统管理员", DISPATCHER: "调度员", PILOT: "飞手",
+  DEVICE_ADMIN: "设备管理员", AUDITOR: "审计员"
+};
 
 /* 能力开关。前端只决定「按钮显不显示」，真正的准入在后端 SecurityConfig，
    两边对不上时以接口返回的 403 为准——前端放宽不会越权，收紧只是少个入口。 */
 const can = {
-  manage: () => state.role === "ADMIN" || state.role === "MANAGER",  // 台账维护、计划审批、规则启停
-  audit:  () => state.role === "ADMIN" || state.role === "MANAGER",  // 查审计
-  keys:   () => state.role === "ADMIN",                              // 密钥生命周期、运行指标
-  issue:  () => true                                                 // 三类角色都能下发指令与处置告警
+  manage:  () => state.role === "ADMIN" || state.role === "DEVICE_ADMIN",   // 台账维护：设备、飞手、空域
+  approve: () => state.role === "ADMIN" || state.role === "DISPATCHER",     // 计划审批、告警规则启停
+  audit:   () => state.role === "ADMIN" || state.role === "AUDITOR",        // 审计查询与日志链校验
+  keys:    () => state.role === "ADMIN",                                    // 密钥生命周期、运行指标
+  issue:   () => ["ADMIN", "DISPATCHER", "PILOT"].includes(state.role)      // 指令下发与告警处置
 };
 const isAdmin = () => state.role === "ADMIN";
 
@@ -737,7 +741,7 @@ async function loadPlans() {
   if (res.code !== 0) { body.innerHTML = `<tr><td colspan="7" class="empty">${esc(res.msg)}</td></tr>`; return; }
   const list = res.data || [];
   if (!list.length) { body.innerHTML = `<tr><td colspan="7" class="empty">没有符合条件的计划</td></tr>`; return; }
-  const canApprove = can.manage();   // 员工只能提交，不能审批
+  const canApprove = can.approve();  // 飞手只能提交，不能审批
   body.innerHTML = list.map(p => {
     const acts = [];
     if (p.status === "DRAFT")
@@ -782,7 +786,7 @@ async function planAct(act, id) {
    指令中心
    ===================================================================== */
 VIEWS.commands = async function () {
-  const canIssue = true;
+  const canIssue = can.issue();
   $("#view").innerHTML = `
     ${canIssue ? `
     <div class="card" style="margin-bottom:12px">
@@ -917,7 +921,7 @@ VIEWS.alerts = async function () {
     </div>
     <div id="alList" class="stack"><div class="empty">加载中…</div></div>
     <div class="card" style="margin-top:12px">
-      <h3>告警规则${can.manage() ? "" : "（只读）"}</h3>
+      <h3>告警规则${can.approve() ? "" : "（只读）"}</h3>
       <div id="ruleList"><div class="empty">加载中…</div></div>
       <div class="hint">关掉规则后该类告警不再产生；autoAction=RTL 的规则触发时会自动下发返航指令。</div>
     </div>`;
@@ -936,7 +940,7 @@ async function loadAlerts() {
   if (!box) return;
   if (res.code !== 0) { box.innerHTML = `<div class="empty">${esc(res.msg)}</div>`; return; }
   const list = res.data || [];
-  const canHandle = true;
+  const canHandle = can.issue();
   box.innerHTML = list.length ? list.map(a => `
     <div class="card" style="padding:12px 14px">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
@@ -982,9 +986,9 @@ async function loadRules() {
         <div class="s">${esc(r.alertType)} · ${esc(r.level)} · 阈值 ${esc(r.threshold == null ? "-" : r.threshold)}${
           r.autoAction ? " · 自动 " + esc(r.autoAction) : ""}</div>
       </div>
-      <label class="sw" title="${can.manage() ? "启停该规则" : "仅管理员可调整"}">
+      <label class="sw" title="${can.approve() ? "启停该规则" : "仅调度员与管理员可调整"}">
         <input type="checkbox" data-rule="${esc(r.ruleCode)}" ${r.enabled ? "checked" : ""}
-               ${can.manage() ? "" : "disabled"}><i></i>
+               ${can.approve() ? "" : "disabled"}><i></i>
       </label>
     </div>`).join("");
 

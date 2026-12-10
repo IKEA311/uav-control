@@ -67,25 +67,29 @@ public class DataInitializer implements ApplicationRunner {
     }
 
     /**
-     * 三类角色：超级管理员（admin）、管理员（boss）、普通用户（user）。
+     * 五类角色：系统管理员、调度员、飞手、设备管理员、审计员。
      *
-     * <p>老库里如果还有 DISPATCHER / OPERATOR / DEVICE_ADMIN / AUDITOR 这些历史角色，
-     * 统一降级为 USER——账号和口令都保留，避免升级后登不上。
-     * MANAGER 不参与迁移：这是新增的中间档，老数据里不存在，只能显式指定。
+     * <p>老库里的 MANAGER / USER / OPERATOR 是早期三类角色划分的遗留，按职责映射到新角色：
+     * MANAGER 管审批与台账，映射为调度员；USER 与 OPERATOR 在一线执行，映射为飞手。
+     * 账号与口令都保留，避免升级后登不上。
      */
     private void seedUsers() {
-        addUserIfAbsent("admin", "admin123", "ADMIN", "超级管理员");
-        addUserIfAbsent("boss", "boss123", "MANAGER", "管理员");
-        addUserIfAbsent("user", "user123", "USER", "普通用户");
+        addUserIfAbsent("admin", "admin123", "ADMIN", "系统管理员");
+        addUserIfAbsent("dispatcher", "dispatcher123", "DISPATCHER", "调度员");
+        addUserIfAbsent("pilot", "pilot123", "PILOT", "飞手");
+        addUserIfAbsent("deviceadmin", "deviceadmin123", "DEVICE_ADMIN", "设备管理员");
+        addUserIfAbsent("auditor", "auditor123", "AUDITOR", "审计员");
 
-        // 老库里的管理员显示名还叫「系统管理员」，统一成「超级管理员」
-        jdbc.update("update sys_user set real_name = '超级管理员' "
-                + "where username = 'admin' and role = 'ADMIN' and real_name = '系统管理员'");
+        // 老库里管理员的显示名还叫「超级管理员」，统一成「系统管理员」
+        jdbc.update("update sys_user set real_name = '系统管理员' "
+                + "where username = 'admin' and role = 'ADMIN' and real_name = '超级管理员'");
 
-        int migrated = jdbc.update(
-                "update sys_user set role = 'USER' where role not in ('ADMIN', 'MANAGER', 'USER')");
+        int migrated = jdbc.update("update sys_user set role = 'DISPATCHER' where role = 'MANAGER'");
+        migrated += jdbc.update("update sys_user set role = 'PILOT' where role in ('USER', 'OPERATOR')");
+        migrated += jdbc.update("update sys_user set role = 'PILOT' where role not in "
+                + "('ADMIN', 'DISPATCHER', 'PILOT', 'DEVICE_ADMIN', 'AUDITOR')");
         if (migrated > 0) {
-            log.info("migrated {} legacy roles to USER", migrated);
+            log.info("migrated {} legacy roles", migrated);
         }
     }
 
