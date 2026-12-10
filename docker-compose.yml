@@ -1,0 +1,43 @@
+services:
+  server:
+    build: .
+    image: uav-control:0.1.0
+    container_name: uav-server
+    ports:
+      - "8080:8080"
+    environment: &app-env
+      SERVER_PORT: "8080"
+      # 演示密钥（原样来自 application.yml）。生产必须换成自己的，并改用 KMS / 环境变量注入。
+      # 改 root-key 会让库里已有的设备密钥与字段密文全部解不开。
+      UAV_CRYPTO_ROOT_KEY: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+      UAV_CRYPTO_HMAC_KEY: "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q="
+      JWT_SECRET: "uav-control-demo-secret-key-please-change-in-production-0123456789"
+      REPLAY_BACKEND: "memory"
+    volumes:
+      # H2 文件库，落在 ./data/uav；不挂载的话容器一重建数据全丢
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  # 机载模拟器，默认不启动：docker compose --profile sim up -d
+  # 必须和 server 用同一套 root-key，否则报文解不开
+  sim:
+    image: uav-control:0.1.0
+    container_name: uav-sim
+    profiles: ["sim"]
+    depends_on:
+      server:
+        condition: service_healthy
+    environment: *app-env
+    command:
+      - --spring.main.web-application-type=none
+      - --sim.enabled=true
+      - --sim.devices=24
+      - --sim.target=http://server:8080
+      - --sim.key-version=1
+    restart: unless-stopped

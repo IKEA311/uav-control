@@ -1,0 +1,13 @@
+# 构建镜像时不需要的东西，别塞进构建上下文
+target/
+data/
+logs/
+.git/
+.github/
+.idea/
+*.iml
+*.log
+*.mv.db
+*.trace.db
+*.bat
+docs/
