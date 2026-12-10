@@ -228,10 +228,18 @@ function connectWs() {
   };
   state.ws.onmessage = ev => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
-    state.devices.set(m.deviceId, m);
-    state.pending.set(m.deviceId, m);
-    state.msg++;
-    state.msgWindow.push(Date.now());
+    // 后端按 200ms 时间片聚合后按空域分组推送，一帧里可能有多台设备
+    const items = m.type === "telemetry"
+      ? (m.groups || []).flatMap(g => g.items || [])
+      : [m];
+    const now = Date.now();
+    for (const it of items) {
+      if (!it || !it.deviceId) continue;
+      state.devices.set(it.deviceId, it);
+      state.pending.set(it.deviceId, it);
+      state.msg++;
+      state.msgWindow.push(now);
+    }
   };
 }
 

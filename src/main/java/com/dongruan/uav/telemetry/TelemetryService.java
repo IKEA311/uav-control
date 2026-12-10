@@ -6,7 +6,6 @@ import com.dongruan.uav.crypto.AesGcm;
 import com.dongruan.uav.crypto.KeyLifecycleService;
 import com.dongruan.uav.crypto.KeyService;
 import com.dongruan.uav.metrics.MetricsService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,22 +28,21 @@ public class TelemetryService {
     private final KeyService keys;
     private final ReplayGuard replayGuard;
     private final NonceGuard nonceGuard;
-    private final TelemetryWebSocketHandler ws;
+    private final TelemetryPushAggregator aggregator;
     private final AlertService alerts;
     private final JdbcTemplate jdbc;
     private final KeyLifecycleService keyLifecycle;
     private final MetricsService metrics;
-    private final ObjectMapper json = new ObjectMapper();
 
     public TelemetryService(KeyService keys, ReplayGuard replayGuard, NonceGuard nonceGuard,
-                            TelemetryWebSocketHandler ws, AlertService alerts, JdbcTemplate jdbc,
+                            TelemetryPushAggregator aggregator, AlertService alerts, JdbcTemplate jdbc,
                             KeyLifecycleService keyLifecycle, MetricsService metrics) {
         this.keys = keys;
         this.keyLifecycle = keyLifecycle;
         this.metrics = metrics;
         this.replayGuard = replayGuard;
         this.nonceGuard = nonceGuard;
-        this.ws = ws;
+        this.aggregator = aggregator;
         this.alerts = alerts;
         this.jdbc = jdbc;
     }
@@ -117,7 +115,7 @@ public class TelemetryService {
         push.put("seq", p.seq());
         push.put("ts", p.ts());
         push.putAll(body);
-        ws.broadcast(toJson(push));
+        aggregator.offer(push);
 
         // 端到端时延：设备打的时间戳到服务端处理完成（含落库、告警评估、推送）
         metrics.recordE2e(System.currentTimeMillis() - p.ts());
@@ -218,12 +216,4 @@ public class TelemetryService {
         return out;
     }
 
-    private String toJson(Map<String, Object> m) {
-        try {
-            return json.writeValueAsString(m);
-        } catch (Exception e) {
-            log.warn("serialize failed", e);
-            return "{}";
-        }
-    }
 }
