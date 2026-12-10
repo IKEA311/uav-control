@@ -310,7 +310,7 @@ VIEWS.dashboard = async function () {
           <div id="map"></div>
           <div class="map-hud"><span class="live-dot"></span>LIVE AIRSPACE <b id="mapCoord">30.7505°N / 103.9325°E</b></div>
           <div class="crypto-hud">
-            <div class="ch-head"><span class="ch-dot"></span>ENCRYPTED LINK<b>AES-256-GCM</b></div>
+            <div class="ch-head"><span class="ch-dot"></span>ENCRYPTED LINK<b>AES-256-GCM</b><button class="ch-x" id="chX" type="button" title="收起链路指标" aria-label="收起链路指标">×</button></div>
             <div class="ch-grid">
               <div><span>遥测解密 P95</span><b id="mDecrypt">待采样</b><i><em id="mDecryptBar"></em></i></div>
               <div><span>指令加密 P95</span><b id="mCmd">待采样</b><i><em id="mCmdBar"></em></i></div>
@@ -318,6 +318,7 @@ VIEWS.dashboard = async function () {
             </div>
             <div class="ch-foot"><b id="mCount">0</b> 条报文已解密 · HKDF 派生 · 一机一密</div>
           </div>
+          <button class="ch-open" id="chOpen" type="button" hidden>链路指标</button>
           <div class="map-legend">
             <span><i style="background:#ff6b76"></i>禁飞区</span>
             <span><i style="background:#f5b64c"></i>限飞区</span>
@@ -332,6 +333,7 @@ VIEWS.dashboard = async function () {
     </div>`;
 
   initMap();
+  initCryptoHud();
   const ov = await api("/api/stats/overview");
   if (ov.code === 0) {
     $("#kDev").innerHTML = `${ov.data.devices.active}<span class="u">/ ${ov.data.devices.total} 台</span>`;
@@ -368,6 +370,8 @@ function setMetric(sel, barSel, v, budgetMs) {
 }
 
 async function loadCryptoStats() {
+  const hud = $(".crypto-hud");
+  if (hud && hud.classList.contains("off")) return;   // 收起了就别白打接口
   const res = await api("/api/metrics/summary");
   if (res.code !== 0 || state.view !== "dashboard") return;
   const d = res.data || {};
@@ -376,6 +380,27 @@ async function loadCryptoStats() {
   setMetric("#mE2e", "#mE2eBar", metricP95(d.e2e), 1000);
   const c = $("#mCount");
   if (c) c.textContent = (d.decrypt && d.decrypt.count) || 0;
+}
+
+/* 链路指标 HUD 可收起：状态记在 localStorage，刷新或换视图后保持。
+   收起后右上角留一个「链路指标」小按钮，随时能再展开。 */
+function initCryptoHud() {
+  const hud = $(".crypto-hud"), x = $("#chX"), open = $("#chOpen");
+  if (!hud || !x || !open) return;
+  const apply = hidden => {
+    hud.classList.toggle("off", hidden);
+    open.hidden = !hidden;
+  };
+  apply(localStorage.getItem("uav_hud_off") === "1");
+  x.addEventListener("click", () => {
+    localStorage.setItem("uav_hud_off", "1");
+    apply(true);
+  });
+  open.addEventListener("click", () => {
+    localStorage.setItem("uav_hud_off", "0");
+    apply(false);
+    loadCryptoStats();
+  });
 }
 
 /* ---------- 坐标纠偏：WGS-84 → GCJ-02 ----------

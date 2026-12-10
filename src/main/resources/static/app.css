@@ -544,6 +544,20 @@ textarea:focus{border-color:rgba(77,157,255,.65);box-shadow:0 0 0 3px rgba(77,15
 .ch-grid i em{display:block;height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#4d9dff,#22d3ee);transition:width .6s ease}
 .ch-foot{margin-top:9px;padding-top:8px;border-top:1px solid var(--line-soft);font:9px/1 var(--mono);letter-spacing:.04em;color:var(--dim-2)}
 .ch-foot b{color:#9fc8ff;font-weight:500}
+/* 收起 / 展开：HUD 本身 pointer-events:none（不挡地图拖拽），按钮单独放开点击 */
+.crypto-hud.off{display:none}
+.ch-head .ch-x{
+  margin-left:6px;padding:0 2px;border:0;background:none;cursor:pointer;pointer-events:auto;
+  font:400 12px/1 var(--mono);color:#6f8fb3;transition:color .15s
+}
+.ch-head .ch-x:hover{color:var(--err)}
+.ch-open{
+  position:absolute;right:12px;top:12px;z-index:620;pointer-events:auto;cursor:pointer;
+  padding:6px 10px;border-radius:8px;background:rgba(7,14,26,.82);
+  border:1px solid rgba(124,170,255,.2);backdrop-filter:blur(6px);
+  font:500 9px/1 var(--mono);letter-spacing:.14em;color:#9fc8ff
+}
+.ch-open:hover{border-color:rgba(124,170,255,.5);color:#d8e9ff}
 
 /* =====================================================================
    列表项
@@ -626,7 +640,7 @@ textarea:focus{border-color:rgba(77,157,255,.65);box-shadow:0 0 0 3px rgba(77,15
   .kpis{grid-template-columns:repeat(2,1fr)}
   .grid-2{grid-template-columns:1fr}
   .grid-3{grid-template-columns:1fr}
-  .crypto-hud{display:none}
+  .crypto-hud,.ch-open{display:none}
 }
 @media (max-width:1040px){
   .login-stage{grid-template-columns:1fr;max-width:420px}
