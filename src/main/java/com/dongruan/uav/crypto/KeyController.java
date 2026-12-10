@@ -7,6 +7,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -18,9 +19,22 @@ import java.util.Map;
 public class KeyController {
 
     private final KeyLifecycleService service;
+    private final KeyStoreService keyStore;
 
-    public KeyController(KeyLifecycleService service) {
+    public KeyController(KeyLifecycleService service, KeyStoreService keyStore) {
         this.service = service;
+        this.keyStore = keyStore;
+    }
+
+    /** 密钥托管载体：KeyStore 类型、文件路径、条目数与别名清单。 */
+    @GetMapping("/keystore")
+    public R<Map<String, Object>> keystore() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", keyStore.type());
+        m.put("path", keyStore.path());
+        m.put("entries", keyStore.size());
+        m.put("aliases", keyStore.aliases());
+        return R.ok(m);
     }
 
     /** 密钥现状：版本、状态、各版本下的密文条数、重加密任务。 */

@@ -34,7 +34,6 @@ public class FieldCipher {
         this.keys = keys;
         this.props = props;
     }
-
     public void apply(Object target, boolean encrypt) {
         if (target == null) {
             return;
@@ -78,7 +77,7 @@ public class FieldCipher {
     public String blindIndex(String plain) {
         try {
             Mac mac = Mac.getInstance(MAC);
-            mac.init(new SecretKeySpec(props.hmacKeyBytes(), MAC));
+            mac.init(new SecretKeySpec(keys.hmacKey(), MAC));
             byte[] d = mac.doFinal(plain.getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder(d.length * 2);
             for (byte b : d) {

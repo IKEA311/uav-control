@@ -33,12 +33,16 @@ mybatis-plus:
 
 uav:
   crypto:
-    # 演示用根密钥；生产环境应放入 Java KeyStore 或 KMS，不要写配置文件
+    # 根密钥与 HMAC 密钥只在 KeyStore 首次建库时写入，之后由 KeyStore 持有；
+    # 改这里的值不会影响已落库的密钥，历史密文照常能解。
     root-key: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
-    # 盲索引 HMAC 密钥，与加密根密钥分离
     hmac-key: "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q="
     nonce-bytes: 12
     tag-bits: 128
+    # 一机一密密钥的托管载体（JCEKS 才能存 AES 这类对称密钥条目）
+    keystore-path: ${UAV_KEYSTORE_PATH:./data/uav-keystore.jceks}
+    keystore-password: ${UAV_KEYSTORE_PASSWORD:uav-control-keystore}
+    keystore-type: JCEKS
   replay:
     # memory = 单机内存（默认，无需外部依赖）；redis = 多实例共享窗口
     backend: ${REPLAY_BACKEND:memory}

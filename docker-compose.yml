@@ -7,14 +7,17 @@ services:
       - "8080:8080"
     environment: &app-env
       SERVER_PORT: "8080"
-      # 演示密钥（原样来自 application.yml）。生产必须换成自己的，并改用 KMS / 环境变量注入。
-      # 改 root-key 会让库里已有的设备密钥与字段密文全部解不开。
+      # 根密钥与 HMAC 密钥只在 KeyStore 首次建库时写入，之后由 ./data/uav-keystore.jceks 持有；
+      # 改这两个值不会影响已落库的密钥，历史密文照常能解。
       UAV_CRYPTO_ROOT_KEY: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
       UAV_CRYPTO_HMAC_KEY: "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q="
+      # KeyStore 口令，生产必须换成自己的
+      UAV_KEYSTORE_PASSWORD: "uav-control-keystore"
+      UAV_KEYSTORE_PATH: "/app/data/uav-keystore.jceks"
       JWT_SECRET: "uav-control-demo-secret-key-please-change-in-production-0123456789"
       REPLAY_BACKEND: "memory"
     volumes:
-      # H2 文件库，落在 ./data/uav；不挂载的话容器一重建数据全丢
+      # H2 文件库与 KeyStore 文件都落在 ./data；不挂载的话容器一重建数据与密钥全丢
       - ./data:/app/data
     restart: unless-stopped
     healthcheck:
