@@ -12,11 +12,11 @@ RUN printf '%s\n' \
   '      <url>https://maven.aliyun.com/repository/public</url>' \
   '    </mirror>' \
   '  </mirrors>' \
-  '</settings>' > /root/.m2/settings.xml
+  '</settings>' > /build/settings.xml
 
 COPY pom.xml .
 COPY src ./src
-RUN mvn -B -s /root/.m2/settings.xml -DskipTests package
+RUN mvn -B -s /build/settings.xml -DskipTests package
 
 # ---------- 运行阶段：JRE 17 ----------
 FROM eclipse-temurin:17-jre
