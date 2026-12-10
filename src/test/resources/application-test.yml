@@ -1,0 +1,27 @@
+# 测试用配置：内存库 + 独立 KeyStore，不碰开发环境的数据与密钥
+spring:
+  datasource:
+    url: jdbc:h2:mem:uavtest;MODE=MySQL;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+
+uav:
+  crypto:
+    keystore-path: ./target/test-data/uav-keystore.jceks
+  replay:
+    backend: memory
+  mqtt:
+    enabled: false
+
+sim:
+  enabled: false
+
+logging:
+  level:
+    com.dongruan.uav: WARN
+    org.springframework: WARN

@@ -135,6 +135,13 @@
             <goals>
               <goal>prepare-agent</goal>
             </goals>
+            <configuration>
+              <!-- JSqlParser 的词法分析器单个方法超出 JaCoCo 的插桩上限，
+                   接口级测试一用到分页插件就整个测试进程起不来；第三方类本来也不计入覆盖率 -->
+              <excludes>
+                <exclude>net/sf/jsqlparser/**</exclude>
+              </excludes>
+            </configuration>
           </execution>
           <execution>
             <id>report</id>

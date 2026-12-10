@@ -295,7 +295,9 @@ public class FlightPlanService {
 
     // ---------------- 审批流 ----------------
 
-    @Transactional
+    // 校验不通过时要把校验报告留在库里，前端才能看到为什么被拦；
+    // 所以业务异常不回滚，否则这段 update 会被一起撤掉。
+    @Transactional(noRollbackFor = BizException.class)
     public FlightPlan submit(long id, String operator) {
         FlightPlan p = get(id);
         requireStatus(p, FlightPlan.DRAFT, "提交");

@@ -9,3 +9,5 @@ data/
 .vscode/
 .DS_Store
 web/node_modules/
+perf/result.jtl
+perf/report/
