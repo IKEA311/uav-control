@@ -27,6 +27,7 @@ public class TelemetryService {
 
     private final KeyService keys;
     private final ReplayGuard replayGuard;
+    private final NonceGuard nonceGuard;
     private final TelemetryWebSocketHandler ws;
     private final AlertService alerts;
     private final JdbcTemplate jdbc;
@@ -34,13 +35,14 @@ public class TelemetryService {
     private final MetricsService metrics;
     private final ObjectMapper json = new ObjectMapper();
 
-    public TelemetryService(KeyService keys, ReplayGuard replayGuard,
+    public TelemetryService(KeyService keys, ReplayGuard replayGuard, NonceGuard nonceGuard,
                             TelemetryWebSocketHandler ws, AlertService alerts, JdbcTemplate jdbc,
                             KeyLifecycleService keyLifecycle, MetricsService metrics) {
         this.keys = keys;
         this.keyLifecycle = keyLifecycle;
         this.metrics = metrics;
         this.replayGuard = replayGuard;
+        this.nonceGuard = nonceGuard;
         this.ws = ws;
         this.alerts = alerts;
         this.jdbc = jdbc;
@@ -59,6 +61,14 @@ public class TelemetryService {
             replayGuard.check(deviceId, p.seq(), p.ts());
         } catch (BizException e) {
             // 重放、时间窗越界都算链路异常，记告警后再把异常抛给调用方
+            alerts.raiseCrypto(deviceId, e.getMessage());
+            throw e;
+        }
+
+        // 防重放挡不住 Nonce 复用：两份报文序号、时间戳都合法，只共用一个 Nonce
+        try {
+            nonceGuard.check(deviceId, p.nonce());
+        } catch (BizException e) {
             alerts.raiseCrypto(deviceId, e.getMessage());
             throw e;
         }
@@ -98,6 +108,7 @@ public class TelemetryService {
         jdbc.update("insert into telemetry_log(device_id, seq, ts, key_version, raw_cipher) "
                         + "values (?,?,?,?,?)",
                 deviceId, p.seq(), p.ts(), keyVersion, cipherB64);
+        metrics.recordSize(plain.length, raw.length, cipherB64.length());
 
         alerts.touch(deviceId);
         alerts.evaluate(deviceId, body);

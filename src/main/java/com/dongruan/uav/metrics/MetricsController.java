@@ -1,6 +1,7 @@
 package com.dongruan.uav.metrics;
 
 import com.dongruan.uav.common.R;
+import com.dongruan.uav.telemetry.NonceGuard;
 import com.dongruan.uav.telemetry.ReplayGuard;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -17,16 +18,19 @@ public class MetricsController {
 
     private final MetricsService metrics;
     private final ReplayGuard replayGuard;
+    private final NonceGuard nonceGuard;
 
-    public MetricsController(MetricsService metrics, ReplayGuard replayGuard) {
+    public MetricsController(MetricsService metrics, ReplayGuard replayGuard, NonceGuard nonceGuard) {
         this.metrics = metrics;
         this.replayGuard = replayGuard;
+        this.nonceGuard = nonceGuard;
     }
 
     @GetMapping("/summary")
     public R<Map<String, Object>> summary() {
         Map<String, Object> m = new java.util.LinkedHashMap<>(metrics.summary());
         m.put("replayBackend", replayGuard.backend());
+        m.put("nonceBackend", nonceGuard.backend());
         return R.ok(m);
     }
 }

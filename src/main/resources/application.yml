@@ -44,6 +44,8 @@ uav:
     backend: ${REPLAY_BACKEND:memory}
     time-window-ms: 30000
     seq-window: 128
+    # 每台设备保留的已用 Nonce 个数，超出按先进先出淘汰
+    nonce-window: 1024
 
 jwt:
   secret: "uav-control-demo-secret-key-please-change-in-production-0123456789"
@@ -73,6 +75,14 @@ management:
         http.server.requests: true
       percentiles:
         http.server.requests: 0.5,0.95,0.99
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: method
 
 logging:
   level:

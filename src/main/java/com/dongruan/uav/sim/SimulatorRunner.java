@@ -50,6 +50,9 @@ public class SimulatorRunner implements CommandLineRunner {
     public void run(String... args) {
         int n = props.getDevices();
         log.info("simulator start: {} devices -> {}", n, props.getTarget());
+        if (props.isReuseNonce()) {
+            log.warn("sim.reuse-nonce=true：每台设备固定使用同一个 Nonce，服务端应从第二条起返回 4017");
+        }
         ScheduledExecutorService pool = Executors.newScheduledThreadPool(
                 Math.min(8, Math.max(1, n / 12)));
         for (int i = 1; i <= n; i++) {
@@ -69,13 +72,15 @@ public class SimulatorRunner implements CommandLineRunner {
             // 这样指令执行结果在地图上看得见，不是只回一个 0。
             boolean[] flying = {true};
             long[] tick = {0L};
-            pool.scheduleAtFixedRate(() -> send(deviceId, seq, pos, alt, batt, flying, tick),
+            byte[][] fixedNonce = {null};
+            pool.scheduleAtFixedRate(() -> send(deviceId, seq, pos, alt, batt, flying, tick, fixedNonce),
                     0, 1000, TimeUnit.MILLISECONDS);
         }
     }
 
     private void send(String deviceId, AtomicLong seqRef, double[] pos,
-                      double[] alt, double[] batt, boolean[] flying, long[] tick) {
+                      double[] alt, double[] batt, boolean[] flying, long[] tick,
+                      byte[][] fixedNonce) {
         try {
             long seq = seqRef.incrementAndGet();
             long ts = System.currentTimeMillis();
@@ -105,8 +110,18 @@ public class SimulatorRunner implements CommandLineRunner {
                     spd, random.nextDouble() * 359,
                     batt[0], 10 + random.nextInt(9), pitch, roll);
 
-            byte[] nonce = new byte[12];
-            random.nextBytes(nonce);
+            byte[] nonce;
+            if (props.isReuseNonce()) {
+                // 故障注入：整台设备共用一个 Nonce，用于验证服务端的复用检测
+                if (fixedNonce[0] == null) {
+                    fixedNonce[0] = new byte[12];
+                    random.nextBytes(fixedNonce[0]);
+                }
+                nonce = fixedNonce[0];
+            } else {
+                nonce = new byte[12];
+                random.nextBytes(nonce);
+            }
             byte[] key = keys.sessionKey(deviceId, props.getKeyVersion());
             byte[] aad = PacketCodec.aad(deviceId, seq, ts);
             byte[] ct = AesGcm.encrypt(key, nonce, aad, body.getBytes(StandardCharsets.UTF_8));

@@ -70,6 +70,15 @@ public class AttackRunner implements CommandLineRunner {
         byte[] wrongDev = build(base + 4, base + 4, props.getKeyVersion(), false);
         expect("设备身份与密钥不符", wrongDev, props.getKeyVersion(), 4010, "UAV-0002");
 
+        // 第四类攻击：两份不同报文共用一个 Nonce。序号与时间戳都合法，防重放与认证标签都拦不住，
+        // 只有应用层的 Nonce 登记能发现。
+        byte[] fixedNonce = new byte[12];
+        random.nextBytes(fixedNonce);
+        byte[] firstUse = build(base + 5, base + 5, props.getKeyVersion(), false, fixedNonce);
+        expect("同一 Nonce 首次使用", firstUse, props.getKeyVersion(), 0);
+        byte[] reused = build(base + 6, base + 6, props.getKeyVersion(), false, fixedNonce);
+        expect("Nonce 复用", reused, props.getKeyVersion(), 4017);
+
         log.info("=== 攻击测试结束：{}/{} 通过 ===", pass, total);
     }
 
@@ -78,11 +87,15 @@ public class AttackRunner implements CommandLineRunner {
      * @param aadSeq    计算 AAD 时用的序号（与 headerSeq 不同即模拟头部篡改）
      */
     private byte[] build(long headerSeq, long aadSeq, int keyVersion, boolean tamper) {
+        byte[] nonce = new byte[12];
+        random.nextBytes(nonce);
+        return build(headerSeq, aadSeq, keyVersion, tamper, nonce);
+    }
+
+    private byte[] build(long headerSeq, long aadSeq, int keyVersion, boolean tamper, byte[] nonce) {
         long ts = System.currentTimeMillis();
         String body = "{\"lat\":30.7501,\"lng\":103.9300,\"alt\":120.0,"
                 + "\"spd\":8.0,\"hdg\":275.0,\"batt\":78.0,\"sats\":14}";
-        byte[] nonce = new byte[12];
-        random.nextBytes(nonce);
         byte[] key = keys.sessionKey(deviceId, keyVersion);
         byte[] aad = PacketCodec.aad(deviceId, aadSeq, ts);
         byte[] ct = AesGcm.encrypt(key, nonce, aad, body.getBytes(StandardCharsets.UTF_8));
