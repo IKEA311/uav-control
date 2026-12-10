@@ -15,6 +15,8 @@ import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Java KeyStore 托管。一机一密的设备主密钥不再由代码凭空派生后只用内存，
@@ -49,6 +51,9 @@ public class KeyStoreService {
     private final KeyStore keyStore;
     private final char[] password;
     private final Object lock = new Object();
+    /** 条目解密结果缓存。JCEKS 每次 getKey 都要跑一遍 PBE 解密，单次几十毫秒，
+     *  列表接口一次要解上百个字段，不缓存直接把 200 QPS 的响应时间拖垮。 */
+    private final Map<String, byte[]> cache = new ConcurrentHashMap<>();
 
     public KeyStoreService(CryptoProperties props) {
         this.props = props;
@@ -128,6 +133,10 @@ public class KeyStoreService {
      */
     public byte[] deviceMaster(String deviceId, int version) {
         String alias = deviceAlias(deviceId, version);
+        byte[] cached = cache.get(alias);
+        if (cached != null) {
+            return cached.clone();
+        }
         synchronized (lock) {
             try {
                 if (keyStore.containsAlias(alias)) {
@@ -159,17 +168,25 @@ public class KeyStoreService {
         synchronized (lock) {
             SecretKey sk = new SecretKeySpec(key, "AES");
             keyStore.setKeyEntry(norm(alias), sk, password, null);
+            cache.put(norm(alias), key.clone());
         }
     }
 
     private byte[] read(String alias) {
+        String a = norm(alias);
+        byte[] cached = cache.get(a);
+        if (cached != null) {
+            return cached.clone();
+        }
         synchronized (lock) {
             try {
-                SecretKey sk = (SecretKey) keyStore.getKey(norm(alias), password);
+                SecretKey sk = (SecretKey) keyStore.getKey(a, password);
                 if (sk == null) {
                     throw new IllegalStateException("KeyStore 中没有条目：" + alias);
                 }
-                return sk.getEncoded();
+                byte[] key = sk.getEncoded();
+                cache.put(a, key.clone());
+                return key.clone();
             } catch (Exception e) {
                 throw new IllegalStateException("读取 KeyStore 条目失败：" + alias, e);
             }

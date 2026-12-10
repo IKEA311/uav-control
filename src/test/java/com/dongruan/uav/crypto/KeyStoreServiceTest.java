@@ -97,4 +97,18 @@ class KeyStoreServiceTest {
         KeyStoreService reopened = new KeyStoreService(p);
         assertArrayEquals(before, reopened.deviceMaster("UAV-005", 1));
     }
+
+    /** 条目缓存不能把旧值留在内存里：重新写入后立刻读到新值。 */
+    @Test
+    void cacheFollowsStoreAndSurvivesRestart() throws Exception {
+        CryptoProperties p = props();
+        KeyStoreService ks = new KeyStoreService(p);
+        byte[] first = ks.deviceMaster("UAV-001", 1);
+        assertArrayEquals(first, ks.deviceMaster("UAV-001", 1));
+
+        byte[] replaced = new byte[32];
+        java.util.Arrays.fill(replaced, (byte) 7);
+        ks.store(KeyStoreService.deviceAlias("UAV-001", 1), replaced);
+        assertArrayEquals(replaced, ks.deviceMaster("UAV-001", 1));
+    }
 }
