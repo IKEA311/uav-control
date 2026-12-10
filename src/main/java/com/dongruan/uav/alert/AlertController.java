@@ -5,6 +5,7 @@ import com.dongruan.uav.common.R;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -38,8 +39,23 @@ public class AlertController {
     }
 
     @GetMapping("/rules")
-    public R<List<AlertRule>> rules() {
+    public R<List<Map<String, Object>>> rules() {
         return R.ok(service.rules());
+    }
+
+    public record PublishReq(String applyTo, String conditionExpr, String remark,
+                             LocalDateTime effectiveFrom) {
+    }
+
+    /**
+     * 发布规则新版本：法规或运行参数变了只改配置，不改代码。
+     * 条件形如 {@code batt < 10 => CRITICAL:RTL; batt < 20 => MAJOR:NOTIFY}。
+     */
+    @Audited(action = "发布告警规则版本")
+    @PostMapping("/rules/{code}/versions")
+    public R<AlertRuleVersion> publish(@PathVariable String code, @RequestBody PublishReq req) {
+        return R.ok(service.publishRule(code, req.applyTo(), req.conditionExpr(),
+                req.remark(), req.effectiveFrom()));
     }
 
     @Audited(action = "确认告警")

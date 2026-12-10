@@ -10,6 +10,7 @@ import com.dongruan.uav.common.BizException;
 import com.dongruan.uav.flightlog.FlightLogService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -22,29 +23,48 @@ import java.util.concurrent.ConcurrentHashMap;
  * 告警规则引擎。
  * 每条遥测进来跑一遍规则；同一设备同一规则有 60 秒冷却，避免刷屏。
  * 失联靠定时巡检，不依赖报文。
+ *
+ * <p>规则本身不再硬编码：条件、级别与处置动作存在 {@code alert_rule_version} 表里，
+ * 由 {@link RuleEngine} 按生效版本执行。遥测侧可用的变量：
+ * <pre>
+ *   lat lng alt spd batt hdg sats pitch roll pitch_abs roll_abs
+ *   zone（FORBIDDEN / RESTRICTED / ALLOWED / NONE） in_forbidden（布尔）
+ *   silent_sec  link_state
+ * </pre>
  */
 @Service
 public class AlertService {
 
     private static final Logger log = LoggerFactory.getLogger(AlertService.class);
     private static final long COOLDOWN_MS = 60_000L;
-    private static final long LOST_LINK_MS = 30_000L;
+    private static final long ATTR_CACHE_MS = 60_000L;
     private static final DateTimeFormatter NO_FMT = DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS");
+
+    /** 由遥测报文驱动的五类规则；失联与链路异常由各自的入口触发。 */
+    private static final List<String> TELEMETRY_RULES = List.of(
+            AlertCodes.GEOFENCE, AlertCodes.HIGH_ALT, AlertCodes.OVER_SPEED,
+            AlertCodes.LOW_BATTERY, AlertCodes.ATTITUDE);
 
     private final AlertRuleMapper ruleMapper;
     private final AlertRecordMapper recordMapper;
     private final AirspaceService airspaceService;
     private final FlightLogService flightLog;
     private final CommandService commandService;
+    private final RuleEngine engine;
+    private final JdbcTemplate jdbc;
     private final boolean autoReturnEnabled;
 
     private final Map<String, Long> lastSeen = new ConcurrentHashMap<>();
     private final Map<String, Long> cooldown = new ConcurrentHashMap<>();
     private final Set<String> lostReported = ConcurrentHashMap.newKeySet();
+    private final Map<String, Attrs> attrCache = new ConcurrentHashMap<>();
+
+    private record Attrs(Map<String, String> attrs, long at) {
+    }
 
     public AlertService(AlertRuleMapper ruleMapper, AlertRecordMapper recordMapper,
                         AirspaceService airspaceService, FlightLogService flightLog,
-                        CommandService commandService,
+                        CommandService commandService, RuleEngine engine, JdbcTemplate jdbc,
                         @org.springframework.beans.factory.annotation.Value("${uav.alert.auto-return:true}")
                         boolean autoReturnEnabled) {
         this.ruleMapper = ruleMapper;
@@ -52,30 +72,39 @@ public class AlertService {
         this.airspaceService = airspaceService;
         this.flightLog = flightLog;
         this.commandService = commandService;
+        this.engine = engine;
+        this.jdbc = jdbc;
         this.autoReturnEnabled = autoReturnEnabled;
     }
 
     // ---------------- 规则查询 ----------------
 
-    public List<AlertRule> rules() {
-        return ruleMapper.selectList(new LambdaQueryWrapper<AlertRule>()
+    /**
+     * 规则目录 + 当前生效版本。前端展示与启停都以此为准。
+     */
+    public List<Map<String, Object>> rules() {
+        List<AlertRule> catalog = ruleMapper.selectList(new LambdaQueryWrapper<AlertRule>()
                 .orderByAsc(AlertRule::getId));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (AlertRule r : catalog) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("ruleCode", r.getRuleCode());
+            m.put("name", r.getName());
+            m.put("alertType", r.getAlertType());
+            m.put("level", r.getLevel());
+            AlertRuleVersion v = engine.effective(r.getRuleCode());
+            m.put("enabled", v != null);
+            m.put("current", v);
+            m.put("history", engine.history(r.getRuleCode()));
+            out.add(m);
+        }
+        return out;
     }
 
     private AlertRule rule(String code) {
         List<AlertRule> list = ruleMapper.selectList(new LambdaQueryWrapper<AlertRule>()
                 .eq(AlertRule::getRuleCode, code));
         return list.isEmpty() ? null : list.get(0);
-    }
-
-    private boolean enabled(String code) {
-        AlertRule r = rule(code);
-        return r != null && r.getEnabled() != null && r.getEnabled() == 1;
-    }
-
-    private double threshold(String code, double fallback) {
-        AlertRule r = rule(code);
-        return (r != null && r.getThreshold() != null) ? r.getThreshold() : fallback;
     }
 
     // ---------------- 评估 ----------------
@@ -93,59 +122,18 @@ public class AlertService {
             double lat = num(t, "lat");
             double lng = num(t, "lng");
             double alt = num(t, "alt");
-            double spd = num(t, "spd");
-            double batt = num(t, "batt");
 
-            if (enabled(AlertCodes.GEOFENCE)) {
-                for (ZoneHit h : airspaceService.hitTest(lng, lat)) {
-                    if (AirspaceZone.FORBIDDEN.equals(h.zoneType())) {
-                        raise(deviceId, AlertCodes.GEOFENCE, "CRITICAL",
-                                "闯入禁飞区：" + h.name() + "(" + h.zoneCode() + ")",
-                                lat, lng, alt, "RTL");
-                        break;
-                    }
-                }
-            }
+            Map<String, Object> vars = telemetryVars(t);
+            Map<String, String> attrs = deviceAttrs(deviceId);
 
-            if (enabled(AlertCodes.HIGH_ALT)) {
-                double limit = threshold(AlertCodes.HIGH_ALT, 120);
-                if (alt > limit) {
-                    raise(deviceId, AlertCodes.HIGH_ALT, "MAJOR",
-                            "超高飞行：当前 " + fmt(alt) + "m，限高 " + fmt(limit) + "m",
-                            lat, lng, alt, null);
+            for (String code : TELEMETRY_RULES) {
+                AlertRuleVersion v = engine.effective(code);
+                if (v == null || !engine.appliesTo(v, attrs)) {
+                    continue;
                 }
-            }
-
-            if (enabled(AlertCodes.OVER_SPEED)) {
-                double limit = threshold(AlertCodes.OVER_SPEED, 15);
-                if (spd > limit) {
-                    raise(deviceId, AlertCodes.OVER_SPEED, "MINOR",
-                            "超速飞行：当前 " + fmt(spd) + "m/s，限速 " + fmt(limit) + "m/s",
-                            lat, lng, alt, null);
-                }
-            }
-
-            if (enabled(AlertCodes.LOW_BATTERY)) {
-                double low = threshold(AlertCodes.LOW_BATTERY, 20);
-                if (batt < 10) {
-                    raise(deviceId, AlertCodes.LOW_BATTERY, "CRITICAL",
-                            "电量严重不足：" + fmt(batt) + "%，建议立即返航",
-                            lat, lng, alt, "RTL");
-                } else if (batt < low) {
-                    raise(deviceId, AlertCodes.LOW_BATTERY, "MAJOR",
-                            "电量偏低：" + fmt(batt) + "%", lat, lng, alt, null);
-                }
-            }
-
-            if (enabled(AlertCodes.ATTITUDE)) {
-                double limit = threshold(AlertCodes.ATTITUDE, 35);
-                double pitch = Math.abs(num(t, "pitch"));
-                double roll = Math.abs(num(t, "roll"));
-                if (pitch > limit || roll > limit) {
-                    raise(deviceId, AlertCodes.ATTITUDE, "MINOR",
-                            "姿态异常：俯仰 " + fmt(pitch) + "°、横滚 " + fmt(roll) + "°",
-                            lat, lng, alt, null);
-                }
+                engine.match(v, vars).ifPresent(m -> raise(deviceId, code, m.level(),
+                        "命中规则「" + nameOf(code) + "」v" + v.getRuleVersion() + "：" + m.condition(),
+                        lat, lng, alt, "RTL".equals(m.action()) ? "RTL" : null));
             }
         } catch (Exception e) {
             log.warn("alert evaluate failed for {}: {}", deviceId, e.getMessage());
@@ -153,38 +141,119 @@ public class AlertService {
     }
 
     /**
-     * 链路层异常：解密失败、重放、报文格式错。这类不走遥测规则，直接由上报入口调用。
+     * 遥测变量表。空域命中在这里算一次，五类规则共用，避免每条规则各查一次库。
+     */
+    private Map<String, Object> telemetryVars(Map<String, Object> t) {
+        Map<String, Object> vars = new LinkedHashMap<>();
+        for (String k : List.of("lat", "lng", "alt", "spd", "batt", "hdg", "sats", "pitch", "roll")) {
+            vars.put(k, num(t, k));
+        }
+        vars.put("pitch_abs", Math.abs(num(t, "pitch")));
+        vars.put("roll_abs", Math.abs(num(t, "roll")));
+
+        String zone = "NONE";
+        boolean forbidden = false;
+        double lng = num(t, "lng");
+        double lat = num(t, "lat");
+        for (ZoneHit h : airspaceService.hitTest(lng, lat)) {
+            if (AirspaceZone.FORBIDDEN.equals(h.zoneType())) {
+                zone = AirspaceZone.FORBIDDEN;
+                forbidden = true;
+                break;   // 禁飞优先
+            }
+            if ("NONE".equals(zone)) {
+                zone = h.zoneType();
+            }
+        }
+        vars.put("zone", zone);
+        vars.put("in_forbidden", forbidden);
+        return vars;
+    }
+
+    /**
+     * 设备台账属性，供「适用对象」匹配。60 秒缓存，避免每条报文查一次库。
+     */
+    private Map<String, String> deviceAttrs(String deviceId) {
+        Attrs c = attrCache.get(deviceId);
+        long now = System.currentTimeMillis();
+        if (c != null && now - c.at() < ATTR_CACHE_MS) {
+            return c.attrs();
+        }
+        Map<String, String> attrs = new LinkedHashMap<>();
+        try {
+            jdbc.query("select model, category, status from uav_device where device_id = ?", rs -> {
+                attrs.put("model", rs.getString("model"));
+                attrs.put("category", rs.getString("category"));
+                attrs.put("status", rs.getString("status"));
+            }, deviceId);
+        } catch (Exception e) {
+            log.debug("device attrs lookup failed {}: {}", deviceId, e.getMessage());
+        }
+        attrCache.put(deviceId, new Attrs(attrs, now));
+        return attrs;
+    }
+
+    private String nameOf(String code) {
+        AlertRule r = rule(code);
+        return r == null ? code : r.getName();
+    }
+
+    /**
+     * 链路层异常：解密失败、重放、Nonce 复用、报文格式错。这类不走遥测规则，
+     * 由上报入口直接调用，条件固定为 link_state == "CRYPTO_ERROR"。
      */
     public void raiseCrypto(String deviceId, String message) {
         try {
-            if (!enabled(AlertCodes.CRYPTO)) {
+            AlertRuleVersion v = engine.effective(AlertCodes.CRYPTO);
+            if (v == null || !engine.appliesTo(v, deviceAttrs(deviceId))) {
                 return;
             }
-            raise(deviceId, AlertCodes.CRYPTO, "CRITICAL", "链路异常：" + message,
-                    null, null, null, null);
+            Map<String, Object> vars = new LinkedHashMap<>();
+            vars.put("link_state", "CRYPTO_ERROR");
+            vars.put("silent_sec", 0d);
+            engine.match(v, vars).ifPresent(m -> raise(deviceId, AlertCodes.CRYPTO, m.level(),
+                    "链路异常：" + message, null, null, null, null));
         } catch (Exception e) {
             log.warn("crypto alert failed: {}", e.getMessage());
         }
     }
 
     /**
-     * 失联巡检：每 10 秒扫一遍，超过 30 秒没报文的设备报一次。
+     * 失联巡检：每 10 秒扫一遍，静默时长与是否告警都由规则版本的条件决定。
      */
     @Scheduled(fixedDelay = 10_000L)
     public void checkLostLink() {
-        if (!enabled(AlertCodes.LOST_LINK)) {
+        AlertRuleVersion v = engine.effective(AlertCodes.LOST_LINK);
+        if (v == null) {
             return;
         }
         long now = System.currentTimeMillis();
         for (Map.Entry<String, Long> e : lastSeen.entrySet()) {
             String dev = e.getKey();
-            if (now - e.getValue() < LOST_LINK_MS || lostReported.contains(dev)) {
+            if (lostReported.contains(dev)) {
                 continue;
             }
-            lostReported.add(dev);
-            raise(dev, AlertCodes.LOST_LINK, "MAJOR",
-                    "设备失联：" + ((now - e.getValue()) / 1000) + " 秒未收到遥测",
-                    null, null, null, null);
+            double silentSec = (now - e.getValue()) / 1000.0;
+            if (silentSec < 1) {
+                continue;
+            }
+            try {
+                if (!engine.appliesTo(v, deviceAttrs(dev))) {
+                    continue;
+                }
+                Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("silent_sec", silentSec);
+                vars.put("link_state", "LOST");
+                var match = engine.match(v, vars);
+                if (match.isEmpty()) {
+                    continue;
+                }
+                lostReported.add(dev);
+                raise(dev, AlertCodes.LOST_LINK, match.get().level(),
+                        "设备失联：" + (long) silentSec + " 秒未收到遥测", null, null, null, null);
+            } catch (Exception ex) {
+                log.warn("lost link check failed {}: {}", dev, ex.getMessage());
+            }
         }
     }
 
@@ -315,13 +384,29 @@ public class AlertService {
         return m;
     }
 
+    /**
+     * 启停规则。停用的是当前生效版本，条件与历史版本都留着，重新启用即恢复。
+     */
     public void toggleRule(String code, boolean on) {
-        AlertRule r = rule(code);
-        if (r == null) {
+        if (rule(code) == null) {
             throw new BizException(404, "规则不存在：" + code);
         }
-        r.setEnabled(on ? 1 : 0);
-        ruleMapper.updateById(r);
+        engine.toggle(code, on);
+    }
+
+    /**
+     * 发布规则新版本。条件写错直接拒绝，不进库。
+     */
+    public AlertRuleVersion publishRule(String code, String applyTo, String conditionExpr,
+                                        String remark, LocalDateTime effectiveFrom) {
+        if (rule(code) == null) {
+            throw new BizException(404, "规则不存在：" + code);
+        }
+        try {
+            return engine.publish(code, applyTo, conditionExpr, remark, effectiveFrom);
+        } catch (RuleExpression.RuleException e) {
+            throw new BizException(4002, "规则条件不合法：" + e.getMessage());
+        }
     }
 
     private static double num(Map<String, Object> m, String k) {
@@ -330,10 +415,6 @@ public class AlertService {
             return n.doubleValue();
         }
         return 0d;
-    }
-
-    private static String fmt(double v) {
-        return String.format(java.util.Locale.ROOT, "%.1f", v);
     }
 
     /**

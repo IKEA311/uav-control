@@ -114,6 +114,23 @@ create table if not exists alert_rule (
 );
 create unique index if not exists uk_rule_code on alert_rule(rule_code);
 
+-- ===== 告警规则版本 =====
+-- 法规条款拆成「适用对象、判定条件、处置动作」三段存表，每次调整只新增版本。
+-- 旧版本保留生效区间，便于追溯某条告警当时按哪一版规则判的。
+create table if not exists alert_rule_version (
+  id             bigint auto_increment primary key,
+  rule_code      varchar(32)  not null,
+  rule_version   int          not null,
+  apply_to       varchar(64)  not null default 'ALL',  -- ALL 或逗号分隔的 key=value
+  condition_expr varchar(500) not null,                -- 条件 => 级别:动作; 条件2 => 级别2:动作2
+  enabled        int default 1,
+  effective_from timestamp    not null,
+  effective_to   timestamp,
+  remark         varchar(300),
+  created_at     timestamp default current_timestamp
+);
+create unique index if not exists uk_rule_ver on alert_rule_version(rule_code, rule_version);
+
 -- ===== 告警工单 =====
 create table if not exists alert_record (
   id             bigint auto_increment primary key,

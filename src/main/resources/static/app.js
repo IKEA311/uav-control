@@ -979,18 +979,31 @@ async function loadRules() {
   if (res.code !== 0) { box.innerHTML = `<div class="empty">${esc(res.msg)}</div>`; return; }
   const list = res.data || [];
   if (!list.length) { box.innerHTML = `<div class="empty">没有配置规则</div>`; return; }
-  box.innerHTML = list.map(r => `
+  box.innerHTML = list.map(r => {
+    const c = r.current;
+    return `
     <div class="li">
       <div class="l">
         <div class="t">${esc(r.ruleCode)} · ${esc(r.name)}</div>
-        <div class="s">${esc(r.alertType)} · ${esc(r.level)} · 阈值 ${esc(r.threshold == null ? "-" : r.threshold)}${
-          r.autoAction ? " · 自动 " + esc(r.autoAction) : ""}</div>
+        <div class="s">${c
+          ? `v${c.ruleVersion} · 适用 ${esc(c.applyTo)} · ${esc(c.conditionExpr)}`
+          : "已停用"}</div>
+        <div class="s">${esc(r.alertType)} · 历史版本 ${(r.history || []).length} 个</div>
       </div>
-      <label class="sw" title="${can.approve() ? "启停该规则" : "仅调度员与管理员可调整"}">
-        <input type="checkbox" data-rule="${esc(r.ruleCode)}" ${r.enabled ? "checked" : ""}
-               ${can.approve() ? "" : "disabled"}><i></i>
-      </label>
-    </div>`).join("");
+      <div class="acts">
+        ${can.approve() ? `<button class="btn sm" data-pub="${esc(r.ruleCode)}">新版本</button>` : ""}
+        <label class="sw" title="${can.approve() ? "启停该规则" : "仅调度员与管理员可调整"}">
+          <input type="checkbox" data-rule="${esc(r.ruleCode)}" ${r.enabled ? "checked" : ""}
+                 ${can.approve() ? "" : "disabled"}><i></i>
+        </label>
+      </div>
+    </div>`;
+  }).join("");
+
+  $$("[data-pub]").forEach(b => b.addEventListener("click", () => {
+    const r = list.find(x => x.ruleCode === b.dataset.pub);
+    if (r) openRulePublish(r);
+  }));
 
   $$("[data-rule]").forEach(cb => cb.addEventListener("change", async () => {
     const r = await api(`/api/alerts/rules/${encodeURIComponent(cb.dataset.rule)}/toggle?enabled=${cb.checked}`,
@@ -999,6 +1012,41 @@ async function loadRules() {
           r.code === 0 ? "ok" : "err");
     if (r.code !== 0) cb.checked = !cb.checked;
   }));
+}
+
+/* 发布规则新版本：法规或阈值变了只改配置，不改代码（报告难点六） */
+function openRulePublish(r) {
+  const c = r.current || {};
+  modal(`发布新版本 · ${esc(r.name)}`, `
+    <div class="form-grid">
+      <div class="field"><label>适用对象</label>
+        <input id="rvApply" value="${esc(c.applyTo || "ALL")}" placeholder="ALL 或 model=M30T,category=小型"></div>
+      <div class="field"><label>备注</label>
+        <input id="rvRemark" placeholder="依据哪条法规或哪次调整"></div>
+    </div>
+    <div class="field"><label>判定条件（条件 =&gt; 级别:动作，多个分档用分号分隔）</label>
+      <textarea id="rvExpr" rows="3">${esc(c.conditionExpr || "")}</textarea></div>
+    <div class="hint">可用变量：lat lng alt spd batt hdg sats pitch roll pitch_abs roll_abs
+      zone in_forbidden silent_sec link_state。动作 RTL 会自动下发返航指令。</div>
+    <button class="btn primary" id="rvSubmit">发布</button>`, () => {
+      $("#rvSubmit").addEventListener("click", async () => {
+        const res = await api(`/api/alerts/rules/${encodeURIComponent(r.ruleCode)}/versions`, {
+          method: "POST",
+          body: JSON.stringify({
+            applyTo: $("#rvApply").value,
+            conditionExpr: $("#rvExpr").value,
+            remark: $("#rvRemark").value
+          })
+        });
+        if (res.code === 0) {
+          toast(`已发布 v${res.data.ruleVersion}`, "ok");
+          closeModal();
+          loadRules();
+        } else {
+          toast(res.msg || "发布失败", "err");
+        }
+      });
+    });
 }
 
 async function alertAct(id, act) {

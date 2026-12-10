@@ -4,6 +4,9 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.dongruan.uav.alert.AlertCodes;
 import com.dongruan.uav.alert.AlertRule;
 import com.dongruan.uav.alert.AlertRuleMapper;
+import com.dongruan.uav.alert.AlertRuleVersion;
+import com.dongruan.uav.alert.AlertRuleVersionMapper;
+import com.dongruan.uav.alert.RuleEngine;
 import com.dongruan.uav.airspace.AirspaceZone;
 import com.dongruan.uav.airspace.AirspaceZoneMapper;
 import com.dongruan.uav.device.KeyRegistry;
@@ -39,12 +42,15 @@ public class DataInitializer implements ApplicationRunner {
     private final AirspaceZoneMapper zoneMapper;
     private final FlightPlanMapper planMapper;
     private final AlertRuleMapper ruleMapper;
+    private final AlertRuleVersionMapper versionMapper;
+    private final RuleEngine ruleEngine;
     private final PilotMapper pilotMapper;
 
     public DataInitializer(JdbcTemplate jdbc, PasswordEncoder encoder,
                            UavDeviceMapper deviceMapper, KeyRegistryMapper keyMapper,
                            AirspaceZoneMapper zoneMapper, FlightPlanMapper planMapper,
-                           AlertRuleMapper ruleMapper, PilotMapper pilotMapper) {
+                           AlertRuleMapper ruleMapper, AlertRuleVersionMapper versionMapper,
+                           RuleEngine ruleEngine, PilotMapper pilotMapper) {
         this.jdbc = jdbc;
         this.encoder = encoder;
         this.deviceMapper = deviceMapper;
@@ -52,6 +58,8 @@ public class DataInitializer implements ApplicationRunner {
         this.zoneMapper = zoneMapper;
         this.planMapper = planMapper;
         this.ruleMapper = ruleMapper;
+        this.versionMapper = versionMapper;
+        this.ruleEngine = ruleEngine;
         this.pilotMapper = pilotMapper;
     }
 
@@ -63,6 +71,7 @@ public class DataInitializer implements ApplicationRunner {
         seedAirspaces();
         seedPlans();
         seedAlertRules();
+        seedRuleVersions();
         seedPilots();
     }
 
@@ -252,7 +261,7 @@ public class DataInitializer implements ApplicationRunner {
     }
 
     /**
-     * 七类告警规则，阈值可在库里改，改完即时生效。
+     * 七类告警规则的初始版本。阈值与处置动作都在条件表达式里，改规则只需发布新版本。
      */
     private void seedAlertRules() {
         Long n = ruleMapper.selectCount(null);
@@ -267,6 +276,49 @@ public class DataInitializer implements ApplicationRunner {
         rule(AlertCodes.ATTITUDE, "姿态异常", "ATTITUDE", "MINOR", 35.0, null);
         rule(AlertCodes.CRYPTO, "链路与密钥异常", "CRYPTO", "CRITICAL", null, null);
         log.info("seeded 7 alert rules");
+    }
+
+    /**
+     * 规则版本表按「适用对象、判定条件、处置动作」三段存，与目录表分开：
+     * 目录表只描述规则是什么，版本表描述当前按什么判。
+     * 老库升级时逐条补 v1，已有版本的规则不动。
+     */
+    private void seedRuleVersions() {
+        version(AlertCodes.GEOFENCE, "ALL", "zone == \"FORBIDDEN\" => CRITICAL:RTL",
+                "761号令：禁飞区一律劝返");
+        version(AlertCodes.HIGH_ALT, "ALL", "alt > 120 => MAJOR:NOTIFY",
+                "适飞空域真高不超过 120 米");
+        version(AlertCodes.OVER_SPEED, "ALL", "spd > 15 => MINOR:NOTIFY",
+                "限飞区速度上限 15 m/s");
+        version(AlertCodes.LOW_BATTERY, "ALL",
+                "batt < 10 => CRITICAL:RTL; batt < 20 => MAJOR:NOTIFY",
+                "低于 10% 自动返航，低于 20% 只告警");
+        version(AlertCodes.LOST_LINK, "ALL", "silent_sec > 30 => MAJOR:NOTIFY",
+                "30 秒无报文判失联");
+        version(AlertCodes.ATTITUDE, "ALL", "pitch_abs > 35 || roll_abs > 35 => MINOR:NOTIFY",
+                "姿态角超过 35 度");
+        version(AlertCodes.CRYPTO, "ALL", "link_state == \"CRYPTO_ERROR\" => CRITICAL:NOTIFY",
+                "解密失败、重放、Nonce 复用、密钥异常");
+    }
+
+    private void version(String code, String applyTo, String expr, String remark) {
+        Long n = versionMapper.selectCount(new LambdaQueryWrapper<AlertRuleVersion>()
+                .eq(AlertRuleVersion::getRuleCode, code));
+        if (n != null && n > 0) {
+            return;
+        }
+        AlertRuleVersion v = new AlertRuleVersion();
+        v.setRuleCode(code);
+        v.setRuleVersion(1);
+        v.setApplyTo(applyTo);
+        v.setConditionExpr(expr);
+        v.setEnabled(1);
+        v.setEffectiveFrom(LocalDateTime.now());
+        v.setRemark(remark);
+        v.setCreatedAt(LocalDateTime.now());
+        versionMapper.insert(v);
+        // 定时任务可能在本类之前跑过并把「没有生效版本」缓存了下来，这里主动清一次
+        ruleEngine.evict(code);
     }
 
     private void rule(String code, String name, String type, String level,
