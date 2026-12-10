@@ -1,0 +1,1 @@
+import{l as e,c as s,t,n as l,u as n,D as r}from"./index-4wtzKzcb.js";const m={__name:"StatusBadge",props:{value:{type:[String,Number],default:""}},setup(a){return(u,c)=>(e(),s("span",{class:l(["badge",n(r)(a.value)])},t(a.value||"-"),3))}};export{m as _};

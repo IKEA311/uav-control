@@ -11,3 +11,4 @@ logs/
 *.trace.db
 *.bat
 docs/
+web/node_modules/

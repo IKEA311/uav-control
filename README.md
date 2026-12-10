@@ -149,7 +149,7 @@ H2 控制台：http://localhost:8080/h2 （JDBC URL 见 `application.yml`）。
 
 ## 五之二、前端控制台
 
-浏览器打开 `http://localhost:8080/app.html`（`/` 会自动跳转）。
+浏览器打开 `http://localhost:8080/`（Vue 3 单页应用，路由用 hash，如 `#/devices`）。
 
 八个视图，左侧导航切换。员工看不到「审计中心」，入口直接隐藏，改 hash 也会被挡回大屏。
 
@@ -168,11 +168,13 @@ H2 控制台：http://localhost:8080/h2 （JDBC URL 见 `application.yml`）。
 
 实现要点：
 
-- **纯静态，无构建**。`app.html` + `app.css` + `app.js` 三件套，由 Spring 直接托管。
-- **依赖本地化**。Leaflet 与 ECharts 放在 `static/vendor/`，不走 CDN——外网 CDN 一挂，整页脚本阻塞，
+- **Vue 3 + Vite 工程**。源码在 `web/`（`src/views` 八个视图、`src/components` 弹窗与外壳、`src/telemetry.js` 实时仓库），
+  `npm run build` 的产物直接落到 `src/main/resources/static/`，由 Spring Boot 托管；Docker 镜像里有独立的 Node 构建阶段，
+  不需要本机装 Node。开发时 `npm run dev` 会把 `/api`、`/ws`、`/actuator` 代理到 `127.0.0.1:8080`。
+- **依赖本地化**。Leaflet 与 ECharts 走 npm 依赖打进产物，不走 CDN——外网 CDN 一挂，整页脚本阻塞，
   演示机上会直接白屏。这一点是实测踩出来的。
 - **底图用高德**。OSM 与 CARTO 在部分网络下不可达（实测 000）。高德是 GCJ-02，
-  后端存的是 WGS-84，所以 `app.js` 里有 `wgs2gcj()` 纠偏，否则点位会偏 300～600 米。
+  后端存的是 WGS-84，所以 `web/src/utils/geo.js` 里有 `wgs2gcj()` 纠偏，否则点位会偏 300～600 米。
 - **底图压暗**用 CSS 滤镜 `invert(1) hue-rotate(180deg)`，配合暗色 UI。滤镜后瓦片淡入动画可能不跑，
   所以加了 `.leaflet-tile{opacity:1!important}`。
 - **界面主题与渲染节流**见「十八、界面主题与前端优化」。
@@ -488,7 +490,9 @@ select device_id, owner_phone, owner_phone_idx from uav_device limit 3;
 
 ## 十六、已知取舍
 
-- 根密钥写在 `application.yml` 里，**仅供演示**。生产应放 Java KeyStore 或 KMS，通过环境变量注入。
+- 根密钥、HMAC 密钥、字段密钥与每台设备的主密钥都落在 Java KeyStore（`data/uav-keystore.jceks`）里；
+  `application.yml` 中的根密钥只在首次建库时写入条目，之后改配置不影响已落库的密钥。生产环境应通过
+  `UAV_KEYSTORE_PASSWORD` 注入口令，或整体换成 KMS。
 - 防重放默认走内存后端；多实例部署把 `uav.replay.backend` 设为 `redis` 即可共享窗口。
 - 遥测落库存的是完整密文（`raw_cipher`），明文不落库。
 - `telemetry_log` 用 `(device_id, ts)` 做自然主键，不用自增 id：H2 在 AUTO_SERVER 多进程下自增序列会撞号（实测约 0.2% 写入失败），换自然键顺带多了一层去重。
@@ -524,8 +528,8 @@ select device_id, owner_phone, owner_phone_idx from uav_device limit 3;
 WebSocket 回调只做缓冲，落图交给一个 200 ms 的定时器：
 
 ```js
-state.pending.set(m.deviceId, m);      // onmessage 只写 Map，不碰 DOM
-setInterval(flushTelemetry, 200);      // 时间片聚合刷新
+tele.pending.set(it.deviceId, it);     // onmessage 只写 Map，不碰 DOM
+setInterval(flush, 200);               // 时间片聚合刷新（web/src/telemetry.js）
 ```
 
 - 已存在的点位只 `setLatLng` + 改 `style.transform`，不重建 marker、不换 `innerHTML`，避免 Leaflet 反复建 DOM。
@@ -541,8 +545,10 @@ setInterval(flushTelemetry, 200);      // 时间片聚合刷新
 
 ### 4. 顺带修掉的两个问题
 
-- 导航权限原来是 `a.remove()`，切角色重新登录后「审计中心」会永久消失；改成 `a.hidden = !can[...]()`。
-- `index.html` / `stats.html` 两个跳转页也换成同主题，登录前后不再视觉断层。
+- 导航权限原来是 `a.remove()`，切角色重新登录后「审计中心」会永久消失；现在按角色过滤导航项，
+  路由守卫再兜一层，直接改 hash 也会被挡回大屏。
+- 运行指标接口（`/api/metrics/summary`）只有系统管理员可读，侧栏与大屏 HUD 改成按角色决定要不要打这个接口，
+  免得其余角色常年挂一个 403。
 
 响应式断点 1280 / 1180 / 1040 / 900 / 560，并尊重 `prefers-reduced-motion`（关掉桨盘、扫描线、脉冲光环动画）。
 

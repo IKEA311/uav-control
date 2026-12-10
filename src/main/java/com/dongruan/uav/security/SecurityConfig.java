@@ -46,9 +46,8 @@ public class SecurityConfig {
             .cors(cors -> {})
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                // 静态资源与控制台
-                .requestMatchers("/", "/index.html", "/stats.html", "/app.html", "/app.css", "/app.js",
-                        "/favicon.ico", "/vendor/**", "/h2/**").permitAll()
+                // 静态资源与控制台：Vue 3 构建产物（index.html + assets/）
+                .requestMatchers("/", "/index.html", "/assets/**", "/favicon.ico", "/h2/**").permitAll()
                 // OpenAPI 文档：接口清单与交互页不需要登录，便于对照报告核对接口
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 .requestMatchers("/ws/**").permitAll()

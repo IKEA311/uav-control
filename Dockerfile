@@ -1,4 +1,16 @@
-# ---------- 构建阶段：Maven + JDK 17 ----------
+# ---------- 构建阶段一：Vue 3 前端 ----------
+FROM node:22-alpine AS web
+WORKDIR /web
+
+# 国内拉依赖慢：用 npmmirror。不需要就删掉 --registry 参数
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund --registry=https://registry.npmmirror.com
+
+COPY web/ ./
+# 产物按 vite.config.js 落到 /src/main/resources/static
+RUN npm run build
+
+# ---------- 构建阶段二：Maven + JDK 17 ----------
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /build
 
@@ -16,6 +28,8 @@ RUN printf '%s\n' \
 
 COPY pom.xml .
 COPY src ./src
+# 用容器里现编的前端覆盖仓库里那份，保证镜像里的界面与源码一致
+COPY --from=web /src/main/resources/static ./src/main/resources/static
 RUN mvn -B -s /build/settings.xml -DskipTests package
 
 # ---------- 运行阶段：JRE 17 ----------
