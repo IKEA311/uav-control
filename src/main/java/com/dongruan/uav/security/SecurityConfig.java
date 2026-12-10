@@ -57,7 +57,8 @@ public class SecurityConfig {
 
                 // 设备侧通道：遥测上报、拉取指令、回执。不带 JWT，
                 // 靠 X-Device-Id 头做设备身份校验，服务端再核对指令归属。
-                .requestMatchers(HttpMethod.POST, "/api/telemetry/ingest").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/telemetry/ingest",
+                        "/api/telemetry/ingest-batch").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/commands/pending").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/commands/*/ack").permitAll()
 

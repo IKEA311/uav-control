@@ -4,6 +4,8 @@ import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 密钥派生。
@@ -18,7 +20,11 @@ import java.security.GeneralSecurityException;
 @Service
 public class KeyService {
 
+    /** 会话密钥按「设备＋版本」缓存复用：派生一次要跑两轮 HMAC，逐包派生会推高时延。 */
+    private static final int SESSION_CACHE_LIMIT = 4096;
+
     private final KeyStoreService store;
+    private final Map<String, byte[]> sessionCache = new ConcurrentHashMap<>();
 
     public KeyService(KeyStoreService store) {
         this.store = store;
@@ -29,6 +35,21 @@ public class KeyService {
     }
 
     public byte[] sessionKey(String deviceId, int version) {
+        String key = deviceId + "#" + version;
+        byte[] cached = sessionCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        byte[] derived = deriveSession(deviceId, version);
+        if (sessionCache.size() >= SESSION_CACHE_LIMIT) {
+            // 派生是确定性的，清空只是让下次重新算一遍，不影响正确性
+            sessionCache.clear();
+        }
+        sessionCache.put(key, derived);
+        return derived;
+    }
+
+    private byte[] deriveSession(String deviceId, int version) {
         try {
             return Hkdf.derive(deviceMaster(deviceId, version),
                     deviceId.getBytes(StandardCharsets.UTF_8),

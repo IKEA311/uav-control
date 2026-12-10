@@ -6,14 +6,12 @@ import com.dongruan.uav.crypto.AesGcm;
 import com.dongruan.uav.crypto.KeyLifecycleService;
 import com.dongruan.uav.crypto.KeyService;
 import com.dongruan.uav.metrics.MetricsService;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -24,6 +22,9 @@ import java.util.Map;
 public class TelemetryService {
 
     private static final Logger log = LoggerFactory.getLogger(TelemetryService.class);
+
+    /** 一次聚合上报的报文条数上限。 */
+    public static final int MAX_BATCH = 64;
 
     private final KeyService keys;
     private final ReplayGuard replayGuard;
@@ -96,12 +97,10 @@ public class TelemetryService {
 
         Map<String, Object> body;
         try {
-            body = json.readValue(new String(plain, StandardCharsets.UTF_8),
-                    new TypeReference<LinkedHashMap<String, Object>>() {
-                    });
-        } catch (Exception e) {
-            alerts.raiseCrypto(deviceId, "明文不是合法 JSON");
-            throw new BizException(4002, "明文不是合法 JSON：" + e.getMessage());
+            body = TelemetryCodec.decode(plain);
+        } catch (BizException e) {
+            alerts.raiseCrypto(deviceId, e.getMessage());
+            throw e;
         }
 
         String cipherB64 = Base64.getEncoder().encodeToString(raw);
@@ -123,6 +122,57 @@ public class TelemetryService {
         // 端到端时延：设备打的时间戳到服务端处理完成（含落库、告警评估、推送）
         metrics.recordE2e(System.currentTimeMillis() - p.ts());
         return push;
+    }
+
+    /**
+     * 多包聚合上报（报告难点三）。弱网下机载端把若干条报文攒成一次请求再发，
+     * 省掉的是连接与往返开销；每条报文仍各自加密、各自过防重放与 Nonce 检查，
+     * 一条不合规不影响同批其他报文。
+     */
+    public Map<String, Object> ingestBatch(String deviceId, int keyVersion, List<byte[]> packets) {
+        if (packets == null || packets.isEmpty()) {
+            throw new BizException(4018, "聚合上报至少要有一条报文");
+        }
+        if (packets.size() > MAX_BATCH) {
+            throw new BizException(4018, "一次最多聚合 " + MAX_BATCH + " 条报文，实际 " + packets.size());
+        }
+        List<Map<String, Object>> results = new ArrayList<>(packets.size());
+        int accepted = 0;
+        for (byte[] raw : packets) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("seq", seqOf(raw));
+            try {
+                Map<String, Object> push = ingest(deviceId, keyVersion, raw);
+                r.put("code", 0);
+                r.put("msg", "ok");
+                r.put("seq", push.get("seq"));
+                accepted++;
+            } catch (BizException e) {
+                r.put("code", e.getCode());
+                r.put("msg", e.getMessage());
+            } catch (RuntimeException e) {
+                // 落库冲突等非密码学失败也按条回报，不让整批跟着一起失败
+                log.warn("batch item failed {}: {}", deviceId, e.getMessage());
+                r.put("code", 5000);
+                r.put("msg", e.getMessage());
+            }
+            results.add(r);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("deviceId", deviceId);
+        out.put("total", packets.size());
+        out.put("accepted", accepted);
+        out.put("rejected", packets.size() - accepted);
+        out.put("results", results);
+        return out;
+    }
+
+    private static Long seqOf(byte[] raw) {
+        try {
+            return PacketCodec.decode(raw).seq();
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /**
@@ -151,9 +201,7 @@ public class TelemetryService {
                 PacketCodec.Parsed p = PacketCodec.decode(Base64.getDecoder().decode(b64));
                 byte[] aad = PacketCodec.aad(deviceId, seq, ts);
                 byte[] plain = AesGcm.decrypt(keys.sessionKey(deviceId, kv), p.nonce(), aad, p.cipherText());
-                Map<String, Object> body = json.readValue(new String(plain, StandardCharsets.UTF_8),
-                        new TypeReference<LinkedHashMap<String, Object>>() {
-                        });
+                Map<String, Object> body = TelemetryCodec.decode(plain);
                 Map<String, Object> pt = new LinkedHashMap<>();
                 pt.put("ts", ts);
                 pt.put("seq", seq);

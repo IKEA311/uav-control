@@ -14,4 +14,8 @@ public class SimProperties {
     private boolean chaos = false;
     /** 故障注入：每台设备固定使用同一个 Nonce，用于演示服务端的 Nonce 复用检测（4017） */
     private boolean reuseNonce = false;
+    /** 明文用定长二进制编码（字段裁剪），关掉则退回 JSON 明文 */
+    private boolean binary = true;
+    /** 多包聚合上报：每攒够这么多条报文发一次请求，1 表示逐包上报 */
+    private int batchSize = 1;
 }

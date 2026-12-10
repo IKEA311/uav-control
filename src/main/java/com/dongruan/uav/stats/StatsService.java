@@ -5,14 +5,12 @@ import com.dongruan.uav.airspace.ZoneHit;
 import com.dongruan.uav.crypto.AesGcm;
 import com.dongruan.uav.crypto.KeyService;
 import com.dongruan.uav.telemetry.PacketCodec;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.dongruan.uav.telemetry.TelemetryCodec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
@@ -28,7 +26,6 @@ public class StatsService {
     private final JdbcTemplate jdbc;
     private final KeyService keys;
     private final AirspaceService airspace;
-    private final ObjectMapper json = new ObjectMapper();
 
     public StatsService(JdbcTemplate jdbc, KeyService keys, AirspaceService airspace) {
         this.jdbc = jdbc;
@@ -127,9 +124,7 @@ public class StatsService {
                 PacketCodec.Parsed p = PacketCodec.decode(raw);
                 byte[] plain = AesGcm.decrypt(keys.sessionKey(dev, kv), p.nonce(),
                         PacketCodec.aad(dev, seq, ts), p.cipherText());
-                Map<String, Object> body = json.readValue(new String(plain, StandardCharsets.UTF_8),
-                        new TypeReference<LinkedHashMap<String, Object>>() {
-                        });
+                Map<String, Object> body = TelemetryCodec.decode(plain);
                 double lat = ((Number) body.get("lat")).doubleValue();
                 double lng = ((Number) body.get("lng")).doubleValue();
 

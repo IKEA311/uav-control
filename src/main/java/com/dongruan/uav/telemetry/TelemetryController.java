@@ -2,12 +2,15 @@ package com.dongruan.uav.telemetry;
 
 import com.dongruan.uav.audit.AuditLog;
 import com.dongruan.uav.audit.AuditService;
+import com.dongruan.uav.common.BizException;
 import com.dongruan.uav.common.R;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -60,5 +63,29 @@ public class TelemetryController {
             @RequestHeader(value = "X-Key-Version", defaultValue = "1") int keyVersion,
             @RequestBody byte[] body) {
         return R.ok(service.ingest(deviceId, keyVersion, body));
+    }
+
+    /**
+     * 多包聚合上报：packets 是若干条 base64 报文，各自独立校验，
+     * 结果按条回报，一条失败不影响同批其他报文。
+     */
+    @PostMapping(value = "/ingest-batch", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public R<Map<String, Object>> ingestBatch(@RequestBody BatchReq req) {
+        if (req.deviceId() == null || req.deviceId().isBlank()) {
+            throw new BizException(4002, "缺少 deviceId");
+        }
+        List<byte[]> packets = new ArrayList<>();
+        for (String b64 : req.packets() == null ? List.<String>of() : req.packets()) {
+            try {
+                packets.add(Base64.getDecoder().decode(b64));
+            } catch (IllegalArgumentException e) {
+                throw new BizException(4002, "报文不是合法 base64");
+            }
+        }
+        return R.ok(service.ingestBatch(req.deviceId(),
+                req.keyVersion() == null ? 1 : req.keyVersion(), packets));
+    }
+
+    public record BatchReq(String deviceId, Integer keyVersion, List<String> packets) {
     }
 }

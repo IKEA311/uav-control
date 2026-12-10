@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.dongruan.uav.crypto.KeyService;
 import com.dongruan.uav.telemetry.PacketCodec;
+import com.dongruan.uav.telemetry.TelemetryCodec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
@@ -18,7 +19,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -73,14 +78,16 @@ public class SimulatorRunner implements CommandLineRunner {
             boolean[] flying = {true};
             long[] tick = {0L};
             byte[][] fixedNonce = {null};
-            pool.scheduleAtFixedRate(() -> send(deviceId, seq, pos, alt, batt, flying, tick, fixedNonce),
+            List<byte[]> pending = new ArrayList<>();
+            pool.scheduleAtFixedRate(
+                    () -> send(deviceId, seq, pos, alt, batt, flying, tick, fixedNonce, pending),
                     0, 1000, TimeUnit.MILLISECONDS);
         }
     }
 
     private void send(String deviceId, AtomicLong seqRef, double[] pos,
                       double[] alt, double[] batt, boolean[] flying, long[] tick,
-                      byte[][] fixedNonce) {
+                      byte[][] fixedNonce, List<byte[]> pending) {
         try {
             long seq = seqRef.incrementAndGet();
             long ts = System.currentTimeMillis();
@@ -103,12 +110,32 @@ public class SimulatorRunner implements CommandLineRunner {
                 }
             }
 
-            String body = String.format(java.util.Locale.ROOT,
-                    "{\"lat\":%.6f,\"lng\":%.6f,\"alt\":%.1f,\"spd\":%.1f,"
-                            + "\"hdg\":%.1f,\"batt\":%.1f,\"sats\":%d,\"pitch\":%.1f,\"roll\":%.1f}",
-                    pos[0] + random.nextGaussian() * 1e-5, pos[1], alt[0],
-                    spd, random.nextDouble() * 359,
-                    batt[0], 10 + random.nextInt(9), pitch, roll);
+            double lat = pos[0] + random.nextGaussian() * 1e-5;
+            double lng = pos[1];
+            double hdg = random.nextDouble() * 359;
+            int sats = 10 + random.nextInt(9);
+
+            byte[] plain;
+            if (props.isBinary()) {
+                // 字段裁剪 + 定长二进制编码，弱网下少占一半带宽
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("lat", lat);
+                body.put("lng", lng);
+                body.put("alt", alt[0]);
+                body.put("spd", spd);
+                body.put("hdg", hdg);
+                body.put("batt", batt[0]);
+                body.put("sats", sats);
+                body.put("pitch", pitch);
+                body.put("roll", roll);
+                plain = TelemetryCodec.encode(body);
+            } else {
+                plain = String.format(java.util.Locale.ROOT,
+                        "{\"lat\":%.6f,\"lng\":%.6f,\"alt\":%.1f,\"spd\":%.1f,"
+                                + "\"hdg\":%.1f,\"batt\":%.1f,\"sats\":%d,\"pitch\":%.1f,\"roll\":%.1f}",
+                        lat, lng, alt[0], spd, hdg, batt[0], sats, pitch, roll)
+                        .getBytes(StandardCharsets.UTF_8);
+            }
 
             byte[] nonce;
             if (props.isReuseNonce()) {
@@ -124,18 +151,14 @@ public class SimulatorRunner implements CommandLineRunner {
             }
             byte[] key = keys.sessionKey(deviceId, props.getKeyVersion());
             byte[] aad = PacketCodec.aad(deviceId, seq, ts);
-            byte[] ct = AesGcm.encrypt(key, nonce, aad, body.getBytes(StandardCharsets.UTF_8));
+            byte[] ct = AesGcm.encrypt(key, nonce, aad, plain);
             byte[] packet = PacketCodec.encode(seq, ts, nonce, ct);
 
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(props.getTarget() + "/api/telemetry/ingest"))
-                    .header("Content-Type", "application/octet-stream")
-                    .header("X-Device-Id", deviceId)
-                    .header("X-Key-Version", String.valueOf(props.getKeyVersion()))
-                    .timeout(Duration.ofSeconds(3))
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(packet))
-                    .build();
-            http.send(req, HttpResponse.BodyHandlers.discarding());
+            pending.add(packet);
+            if (pending.size() >= Math.max(1, props.getBatchSize())) {
+                flush(deviceId, pending);
+                pending.clear();
+            }
 
             if (++tick[0] % 3 == 0) {
                 pollCommands(deviceId, flying, alt);
@@ -143,6 +166,41 @@ public class SimulatorRunner implements CommandLineRunner {
         } catch (Exception e) {
             log.debug("send failed {}: {}", deviceId, e.getMessage());
         }
+    }
+
+    /**
+     * 上报：攒够一批就走聚合接口，一条一条发则走单包接口。
+     * 两条路径的密码学流程完全一样，聚合只是省掉连接与往返。
+     */
+    private void flush(String deviceId, List<byte[]> packets) throws Exception {
+        if (packets.size() == 1) {
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(props.getTarget() + "/api/telemetry/ingest"))
+                    .header("Content-Type", "application/octet-stream")
+                    .header("X-Device-Id", deviceId)
+                    .header("X-Key-Version", String.valueOf(props.getKeyVersion()))
+                    .timeout(Duration.ofSeconds(3))
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(packets.get(0)))
+                    .build();
+            http.send(req, HttpResponse.BodyHandlers.discarding());
+            return;
+        }
+        List<String> b64 = new ArrayList<>(packets.size());
+        for (byte[] p : packets) {
+            b64.add(Base64.getEncoder().encodeToString(p));
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("deviceId", deviceId);
+        payload.put("keyVersion", props.getKeyVersion());
+        payload.put("packets", b64);
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(props.getTarget() + "/api/telemetry/ingest-batch"))
+                .header("Content-Type", "application/json")
+                .timeout(Duration.ofSeconds(5))
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload),
+                        StandardCharsets.UTF_8))
+                .build();
+        http.send(req, HttpResponse.BodyHandlers.discarding());
     }
 
     /**
