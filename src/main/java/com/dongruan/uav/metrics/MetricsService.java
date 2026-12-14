@@ -129,6 +129,10 @@ public class MetricsService {
         for (ValueAtPercentile v : snap.percentileValues()) {
             m.put("p" + Math.round(v.percentile() * 100), round(v.value(TimeUnit.MILLISECONDS)));
         }
+        // Micrometer 的 max 与分位数走环形缓冲，默认约两分钟过期；count/mean/total 是累计值。
+        // 指令下发是低频动作，窗口一过期分位数就全变 0，前端会把「窗口里没样本」显示成「0.00 ms」。
+        // 计时器记录的是纳秒，窗口里有样本时 max 不可能为 0，据此把空窗口标出来。
+        m.put("windowEmpty", snap.count() > 0 && snap.max(TimeUnit.NANOSECONDS) == 0);
         return m;
     }
 
@@ -141,6 +145,8 @@ public class MetricsService {
         for (ValueAtPercentile v : snap.percentileValues()) {
             m.put("p" + Math.round(v.percentile() * 100), round(v.value()));
         }
+        // 同上。端到端时延以毫秒记录，窗口内每一条都是 0 毫秒只可能是窗口已过期。
+        m.put("windowEmpty", snap.count() > 0 && snap.max() == 0);
         return m;
     }
 

@@ -30,7 +30,9 @@ const trails = {};
 /* 链路密码学指标：直接读 /api/metrics/summary，把解密、指令加密与端到端
    P95 叠在地图上，阈值分别对应报告里的 20ms / 20ms / 1s 验收线。 */
 function metricP95(o) {
-  if (!o || !o.count) return null;
+  // windowEmpty：分位窗口（约两分钟）里没有样本，分位数是 0 而不是"耗时为零"，
+  // 这时按待采样显示，不能把 0.00 ms 当成实测值摆在大屏上。
+  if (!o || !o.count || o.windowEmpty) return null;
   const v = o.p95 ?? o.p50 ?? o.meanMs;
   return Number.isFinite(Number(v)) ? Number(v) : null;
 }

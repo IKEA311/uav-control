@@ -7,6 +7,7 @@ import org.springframework.http.MediaType;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
@@ -164,6 +165,18 @@ class KeyLifecycleApiTest extends ApiTestBase {
         JsonNode status = ok(authGet("/api/keys/UAV-9999", ADMIN));
         assertEquals(0, status.path("versions").size());
         assertEquals(1, status.path("activeVersion").asInt(), "没有档案时按 v1 兜底");
+    }
+
+    @Test
+    void metricsMarkEmptyPercentileWindow() throws Exception {
+        // 覆盖点：分位窗口里有样本时 windowEmpty 必须是 false、p95 必须有值。
+        // 反过来，窗口过期后分位数会静默变 0，前端靠这个标记区分「没样本」与「耗时为零」。
+        ok(authPost("/api/commands", ADMIN, java.util.Map.of(
+                "deviceId", "UAV-0061", "commandType", "TAKEOFF", "idemKey", "metrics-window")));
+        JsonNode enc = ok(authGet("/api/metrics/summary", ADMIN)).path("commandEncrypt");
+        assertTrue(enc.path("count").asLong() > 0, "指令加密应有样本：" + enc);
+        assertFalse(enc.path("windowEmpty").asBoolean(), "刚下发的指令应在窗口内：" + enc);
+        assertTrue(enc.path("p95").asDouble() > 0, "窗口内有样本时 p95 不能为 0：" + enc);
     }
 
     @Test
