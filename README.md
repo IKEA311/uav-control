@@ -196,6 +196,10 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/metrics/summary
 解密失败也计时——只统计成功路径会让指标偏乐观。
 
 接口响应时间走 Actuator 自带的 `http.server.requests`，`/actuator/metrics/http.server.requests` 能看次数、总耗时与最大值。
+
+**分位数的窗口语义**：`count` / `meanMs` / `totalMs` 是累计值，`maxMs` 与 p50/p95/p99 走 Micrometer 的环形缓冲，
+默认约两分钟没有新样本就过期归零。指令下发是低频动作，窗口过期后 `commandEncrypt` 的分位数会是 0——
+这不是「加密不耗时」。汇总里带 `windowEmpty` 标记，窗口里没样本时为 `true`，前端据此显示「待采样」而不是 `0.00 ms`。
 `/actuator/**` 除 health 外仅 ADMIN 可访问。
 
 ## 六之二、防重放后端怎么切
